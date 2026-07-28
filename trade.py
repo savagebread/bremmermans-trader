@@ -1,0 +1,220 @@
+import uuid
+import config
+
+balance = config.balance
+profit = config.profit
+shares_purchase_qty = config.shares_purchase_qty
+max_active_trades = config.max_active_trades
+trade_ledger = config.trade_ledger
+buys_ran = config.buys_ran
+sells_ran = config.sells_ran
+
+def get_active_trades(ledger):
+    active_trades = {}
+    active_trade_count = 0
+    #print(active_trade_count)
+    for key, trades in ledger.items():
+        if trades["status"] == "active trade":
+            #print(f"THIS TRADE ACTIVE {trades} {key}")
+            active_trades[key] = trades.copy()
+            active_trade_count += 1
+    #print(active_trade_count)
+    return active_trades, active_trade_count
+
+def backtest_trade(symbol,current_price,action,timestamp,trade_id):
+    global sells_ran
+    global buys_ran
+    global profit
+    active_trades, active_trade_total = get_active_trades(trade_ledger)
+    #print("TRADE LEDGER: ",trade_ledger)
+
+    if max_active_trades >= active_trade_total and (action == "BUY" or action == "STRONG BUY"):
+        trade_id = str(uuid.uuid4())
+        global balance
+        purchase_price = current_price * shares_purchase_qty
+        if purchase_price > balance:
+            #print(f"Unable to initiate purchase, limited balance.\nCost: {purchase_price} Balance: {balance}")
+            return trade_ledger, balance, profit, buys_ran, sells_ran, trade_id
+
+        #print(f"NEW UUID GENERATED {trade_id}")
+        trade_ledger[trade_id] = {
+            "symbol":symbol,
+            "price":float(current_price),
+            "action":"BUY",
+            "buy_timestamp":timestamp,
+            "status": "active trade",
+            "share qty": shares_purchase_qty,
+            "purchase price": float(current_price),
+            "total cost": (float(shares_purchase_qty) * float(current_price))
+        }
+        balance -= (purchase_price)
+        #print(f"TRADE INITIATED: {trade_id}, {trade_ledger}")
+        #print(trade_ledger[trade_id])
+        buys_ran += 1
+        return trade_ledger, balance, profit, buys_ran, sells_ran, trade_id
+    if (action == "SELL" or action == "STRONG SELL") and len(active_trades) > 0:
+        #print(f"TRADE LEDGER KEYS {trade_ledger.keys()} {trade_id}")
+        if trade_id not in dict(active_trades):
+            trade_id = next(iter(active_trades))
+        purchase_price = trade_ledger[trade_id]["purchase price"]
+        sell_price = current_price
+        share_qty = trade_ledger[trade_id]["share qty"]
+
+        #print(f"INITIATING SELL ACTION FOR {trade_id}")
+        #print(f"SHARE BOUGHT AT: {purchase_price} SHARE SOLD AT: {sell_price} PROFIT MADE: {(sell_price - purchase_price)}")
+        trade_profit = ((sell_price * share_qty) - (purchase_price * share_qty))
+        trade_ledger[trade_id]["status"] = "SOLD"
+        trade_ledger[trade_id]["action"] = "SELL"
+        trade_ledger[trade_id]["sell_timestamp"] = timestamp
+        trade_ledger[trade_id]["profit"] = float(trade_profit)
+        trade_ledger[trade_id]["sell_price"] = float(current_price)
+        balance += (sell_price*share_qty)
+        #print(f"Profit: {trade_ledger[trade_id]["profit"]}\n Balance: {balance}")
+        profit += trade_profit
+        sells_ran += 1
+    return trade_ledger, balance, profit, buys_ran, sells_ran, trade_id
+
+
+
+def c(text, color, bg=None):
+    """Wrap text in ANSI color codes."""
+    codes = {"black": 30, "red": 31, "green": 32, "yellow": 33,
+             "blue": 34, "magenta": 35, "cyan": 36, "white": 37,
+             "bright_black": 90, "bright_red": 91, "bright_green": 92,
+             "bright_yellow": 93, "bright_blue": 94, "bright_magenta": 95,
+             "bright_cyan": 96, "bright_white": 97}
+    c_code = codes.get(color.lower(), 37)
+    bg_code = ""
+    if bg and bg.lower() in {"black": 40, "red": 41, "green": 42, "yellow": 43,
+                              "blue": 44, "magenta": 45, "cyan": 46, "white": 47,
+                              "bright_black": 100, "bright_red": 101, "bright_green": 102,
+                              "bright_yellow": 103, "bright_blue": 104, "bright_magenta": 105,
+                              "bright_cyan": 106, "bright_white": 107}:
+        bg_code = str({"black": 40, "red": 41, "green": 42, "yellow": 43,
+                        "blue": 44, "magenta": 45, "cyan": 46, "white": 47,
+                        "bright_black": 100, "bright_red": 101, "bright_green": 102,
+                        "bright_yellow": 103, "bright_blue": 104, "bright_magenta": 105,
+                        "bright_cyan": 106, "bright_white": 107}[bg.lower()]) + ";"
+    return f"\033[{bg_code}{c_code};1m{text}\033[0m"
+
+
+def print_trade_summary(trade_ledger, balance, profit, buys_ran, sells_ran):
+    """Pretty-print trade summary at the end of a backtest."""
+    sep = c("=" * 64, "bright_cyan")
+    thin_sep = c("-" * 64, "cyan")
+    box_sep = c("╔" + c("═" * 62, "bright_cyan"), "bright_cyan") + c("╗\n", "bright_cyan")
+    box_bot = c("╚" + c("═" * 62, "bright_cyan"), "bright_cyan" + "_" + c("╝", "bright_cyan"))
+    mid_sep = c("╠" + c("═" * 62, "bright_cyan"), "bright_cyan") + c("╣\n", "bright_cyan")
+
+    wins = []
+    losses = []
+    active = []
+    for tid, t in trade_ledger.items():
+        if t["status"] == "SOLD" and t.get("profit") is not None:
+            (wins if t["profit"] >= 0 else losses).append((tid, t))
+        elif t["status"] == "active trade":
+            active.append((tid, t))
+
+    win_count = len(wins)
+    loss_count = len(losses)
+    win_rate = (win_count / (win_count + loss_count) * 100) if (win_count + loss_count) > 0 else 0.0
+    total_win_amount = sum(w[1]["profit"] for w in wins)
+    total_loss_amount = sum(l[1]["profit"] for l in losses)
+    profit_color = "bright_green" if profit >= 0 else "bright_red"
+    gain_color = "bright_green"
+    loss_color_val = "bright_red"
+
+    print(f"\n{box_sep}")
+    print(c("  ┃  🚀  B A C K T E S T   C O M P L E T E  🚀  ┃", "bright_yellow"))
+    print(c("  ┃" + " " * 60 + "┃", "bright_cyan"))
+    print(c("  ┃" + f"  Total Trades: {buys_ran + sells_ran}  |  P/L: {profit:>+12,.4f}  ┃".ljust(62), profit_color))
+    print(f"{box_bot}\n")
+
+    # --- Overview ---
+    print(c("  ║  TRADE OVERVIEW", "bright_cyan"))
+    print(f"  {mid_sep}")
+    print(f"    {c('Total Buys:', 'bright_white'):>14} {buys_ran:<5}")
+    print(f"    {c('Total Sells:', 'bright_white'):>14} {sells_ran:<5}")
+    print(f"    {c('Active Trades:', 'bright_white'):>14} {len(active):<5}")
+    print(f"    {c('Win Rate:', 'bright_white'):>14} {win_rate:.1f}%")
+
+    # --- Financial Summary ---
+    print(c("\n  ║  FINANCIAL SUMMARY", "bright_cyan"))
+    print(f"  {mid_sep}")
+    print(f"    {c('Starting Balance:', 'bright_white'):>18} {c(f'{balance - profit:>14,.4f}', 'bright_white')}")
+    print(f"    {c('Current Balance:', 'bright_white'):>18} {c(f'{balance:>14,.4f}', 'bright_cyan')}")
+    print(f"    {c('Total P/L:', 'bright_white'):>18} {c(f'{profit:>+14,.4f}', profit_color)}")
+    if total_win_amount or total_loss_amount:
+        print(f"    {c('Total Gains:', 'bright_white'):>18} {c(f'{total_win_amount:>+14,.4f}', gain_color)}")
+        print(f"    {c('Total Losses:', 'bright_white'):>18} {c(f'{total_loss_amount:>+14,.4f}', loss_color_val)}")
+
+    # --- Wins ---
+    if wins:
+        print(c(f"\n  ║  ✅ WINS ({win_count})", "bright_green"))
+        print(f"  {mid_sep}")
+        for tid, t in wins:
+            buy_p = t["purchase price"]
+            sell_p = t["sell_price"]
+            pr = t["profit"]
+            qty = t["share qty"]
+            total_cost = t["total cost"]
+            buy_ts = t.get("buy_timestamp", "N/A")
+            sell_ts = t.get("sell_timestamp", "N/A")
+            print(f"    {tid[:8]}...  | {t['symbol']:<8} | {qty} shares | Buy: {c(f'{buy_p:>8.4f}', 'white')}  >  Sell: {c(f'{sell_p:>8.4f}', 'cyan')}  | Total: {c(f'{total_cost:>8.4f}', 'white')}  | {c(f'Buy: {buy_ts}', 'bright_white')}  >  {c(f'Sell: {sell_ts}', 'cyan')}  | {c(f'Profit: {pr:>+9.4f}', 'bright_green')}")
+
+    # --- Losses ---
+    if losses:
+        print(c(f"\n  ║  ❌ LOSSES ({loss_count})", "bright_red"))
+        print(f"  {mid_sep}")
+        for tid, t in losses:
+            buy_p = t["purchase price"]
+            sell_p = t["sell_price"]
+            pr = t["profit"]
+            qty = t["share qty"]
+            total_cost = t["total cost"]
+            buy_ts = t.get("buy_timestamp", "N/A")
+            sell_ts = t.get("sell_timestamp", "N/A")
+            print(f"    {tid[:8]}...  | {t['symbol']:<8} | {qty} shares | Buy: {c(f'{buy_p:>8.4f}', 'white')}  >  Sell: {c(f'{sell_p:>8.4f}', 'cyan')}  | Total: {c(f'{total_cost:>8.4f}', 'white')}  | {c(f'Buy: {buy_ts}', 'bright_white')}  >  {c(f'Sell: {sell_ts}', 'cyan')}  | {c(f'Profit: {pr:>+9.4f}', 'bright_red')}")
+
+    # --- Active Trades ---
+    if active:
+        print(c(f"\n  ║  ⏳ ACTIVE TRADES ({len(active)})", "bright_yellow"))
+        print(f"  {mid_sep}")
+        for tid, t in active:
+            buy_p = t["purchase price"]
+            cur_p = t["price"]
+            unrealized = cur_p - buy_p
+            u_color = "bright_green" if unrealized >= 0 else "bright_red"
+            qty = t["share qty"]
+            total_cost = t["total cost"]
+            buy_ts = t.get("buy_timestamp", "N/A")
+            print(f"    {tid[:8]}...  | {t['symbol']:<8} | {qty} shares | Buy: {c(f'{buy_p:>8.4f}', 'white')}  | Current: {c(f'{cur_p:>8.4f}', 'cyan')}  | Total: {c(f'{total_cost:>8.4f}', 'white')}  | {c(f'Buy: {buy_ts}', 'bright_white')}  | {c(f'Unrealized: {unrealized:>+9.4f}', u_color)}")
+
+    # --- Ledger Table ---
+    print(c("\n  ║  FULL LEDGER", "bright_cyan"))
+    print(f"  {mid_sep}")
+    hdr = c(f"    {'ID':<18} | {'Symbol':<8} | {'Status':<12} | {'Qty':>5} | {'Total Cost':>10} | {'Buy Price':>9} | {'Sell Price':>10} | {'Buy Date':>12} | {'Sell Date':>12} | {'Profit':>9}", "bright_white")
+    print(hdr)
+    print(f"    {'-'*18} | {'-'*8} | {'-'*12} | {'-'*5} | {'-'*10} | {'-'*9} | {'-'*10} | {'-'*12} | {'-'*12} | {'-'*9}")
+    for tid, t in trade_ledger.items():
+        if t["status"] == "SOLD":
+            status_color = "bright_green" if t.get("profit", 0) >= 0 else "bright_red"
+        else:
+            status_color = "bright_yellow"
+        has_sell = "sell_price" in t and t["sell_price"] is not None
+        has_profit = "profit" in t and t["profit"] is not None
+
+        sell_price = f"{t['sell_price']:>9.4f}" if has_sell else "        -"
+        p = f"{t['profit']:>+9.4f}" if has_profit else "        -"
+        p_color = "bright_green" if has_profit and t["profit"] >= 0 else ("bright_red" if has_profit else "bright_white")
+        sp_color = "cyan" if has_sell else "bright_white"
+        buy_p = t["purchase price"]
+        st = f"{t['status']:<12}"
+        qty = t.get("share qty", "N/A")
+        total_cost = f"{t.get('total cost', 0):>10.4f}"
+        buy_ts = str(t.get("buy_timestamp", "N/A"))
+        sell_ts = str(t.get("sell_timestamp", "N/A"))
+        print(f"    {tid:<18} | {t['symbol']:<8} | {c(st, status_color)} | {str(qty):>5} | {c(total_cost, 'white')} | {c(f'{buy_p:>9.4f}', 'white')} | {c(sell_price, sp_color)} | {c(buy_ts, 'bright_white')} | {c(sell_ts, 'cyan')} | {c(p, p_color)}")
+
+    print(f"\n{box_sep}\n")
+    print()
