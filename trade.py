@@ -1,13 +1,8 @@
 import uuid
 import config
-
-balance = config.balance
-profit = config.profit
-shares_purchase_qty = config.shares_purchase_qty
-max_active_trades = config.max_active_trades
-trade_ledger = config.trade_ledger
-buys_ran = config.buys_ran
-sells_ran = config.sells_ran
+import csv
+import os
+import re
 
 def get_active_trades(ledger):
     active_trades = {}
@@ -21,58 +16,56 @@ def get_active_trades(ledger):
     #print(active_trade_count)
     return active_trades, active_trade_count
 
-def backtest_trade(symbol,current_price,action,timestamp,trade_id):
-    global sells_ran
-    global buys_ran
-    global profit
-    active_trades, active_trade_total = get_active_trades(trade_ledger)
-    #print("TRADE LEDGER: ",trade_ledger)
+def backtest_trade(symbol, current_price, action, timestamp, trade_id, state):
+    active_trades, active_trade_total = get_active_trades(state.trade_ledger)
+    #print("TRADE LEDGER: ",state.trade_ledger)
 
-    if max_active_trades >= active_trade_total and (action == "BUY" or action == "STRONG BUY"):
+    if config.max_active_trades >= active_trade_total and (action == "BUY" or action == "STRONG BUY"):
         trade_id = str(uuid.uuid4())
-        global balance
-        purchase_price = current_price * shares_purchase_qty
-        if purchase_price > balance:
-            #print(f"Unable to initiate purchase, limited balance.\nCost: {purchase_price} Balance: {balance}")
-            return trade_ledger, balance, profit, buys_ran, sells_ran, trade_id
+        purchase_price = current_price * config.shares_purchase_qty
+        if purchase_price > state.balance:
+            #print(f"Unable to initiate purchase, limited balance.\nCost: {purchase_price} Balance: {state.balance}")
+            return state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id
 
         #print(f"NEW UUID GENERATED {trade_id}")
-        trade_ledger[trade_id] = {
-            "symbol":symbol,
-            "price":float(current_price),
-            "action":"BUY",
-            "buy_timestamp":timestamp,
+        state.trade_ledger[trade_id] = {
+            "symbol": symbol,
+            "price": float(current_price),
+            "action": "BUY",
+            "buy_timestamp": timestamp,
             "status": "active trade",
-            "share qty": shares_purchase_qty,
+            "share qty": config.shares_purchase_qty,
             "purchase price": float(current_price),
-            "total cost": (float(shares_purchase_qty) * float(current_price))
+            "total cost": (float(config.shares_purchase_qty) * float(current_price))
         }
-        balance -= (purchase_price)
-        #print(f"TRADE INITIATED: {trade_id}, {trade_ledger}")
-        #print(trade_ledger[trade_id])
-        buys_ran += 1
-        return trade_ledger, balance, profit, buys_ran, sells_ran, trade_id
+        state.balance -= purchase_price
+        #print(f"TRADE INITIATED: {trade_id}, {state.trade_ledger}")
+        #print(state.trade_ledger[trade_id])
+        state.buys_ran += 1
+        return state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id
+
     if (action == "SELL" or action == "STRONG SELL") and len(active_trades) > 0:
-        #print(f"TRADE LEDGER KEYS {trade_ledger.keys()} {trade_id}")
+        #print(f"TRADE LEDGER KEYS {state.trade_ledger.keys()} {trade_id}")
         if trade_id not in dict(active_trades):
             trade_id = next(iter(active_trades))
-        purchase_price = trade_ledger[trade_id]["purchase price"]
+        purchase_price = state.trade_ledger[trade_id]["purchase price"]
         sell_price = current_price
-        share_qty = trade_ledger[trade_id]["share qty"]
+        share_qty = state.trade_ledger[trade_id]["share qty"]
 
         #print(f"INITIATING SELL ACTION FOR {trade_id}")
         #print(f"SHARE BOUGHT AT: {purchase_price} SHARE SOLD AT: {sell_price} PROFIT MADE: {(sell_price - purchase_price)}")
         trade_profit = ((sell_price * share_qty) - (purchase_price * share_qty))
-        trade_ledger[trade_id]["status"] = "SOLD"
-        trade_ledger[trade_id]["action"] = "SELL"
-        trade_ledger[trade_id]["sell_timestamp"] = timestamp
-        trade_ledger[trade_id]["profit"] = float(trade_profit)
-        trade_ledger[trade_id]["sell_price"] = float(current_price)
-        balance += (sell_price*share_qty)
-        #print(f"Profit: {trade_ledger[trade_id]["profit"]}\n Balance: {balance}")
-        profit += trade_profit
-        sells_ran += 1
-    return trade_ledger, balance, profit, buys_ran, sells_ran, trade_id
+        state.trade_ledger[trade_id]["status"] = "SOLD"
+        state.trade_ledger[trade_id]["action"] = "SELL"
+        state.trade_ledger[trade_id]["sell_timestamp"] = timestamp
+        state.trade_ledger[trade_id]["profit"] = float(trade_profit)
+        state.trade_ledger[trade_id]["sell_price"] = float(current_price)
+        state.balance += (sell_price * share_qty)
+        #print(f"Profit: {state.trade_ledger[trade_id]['profit']}\n Balance: {state.balance}")
+        state.profit += trade_profit
+        state.sells_ran += 1
+
+    return state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id
 
 
 
@@ -97,15 +90,80 @@ def c(text, color, bg=None):
                         "bright_cyan": 106, "bright_white": 107}[bg.lower()]) + ";"
     return f"\033[{bg_code}{c_code};1m{text}\033[0m"
 
+def flatten_thresholds(d, prefix=""):
+    """Recursively flatten nested dict into flat (key, value) pairs.
 
-def print_trade_summary(trade_ledger, balance, profit, buys_ran, sells_ran):
-    """Pretty-print trade summary at the end of a backtest."""
-    sep = c("=" * 64, "bright_cyan")
-    thin_sep = c("-" * 64, "cyan")
-    box_sep = c("╔" + c("═" * 62, "bright_cyan"), "bright_cyan") + c("╗\n", "bright_cyan")
-    box_bot = c("╚" + c("═" * 62, "bright_cyan"), "bright_cyan" + "_" + c("╝", "bright_cyan"))
-    mid_sep = c("╠" + c("═" * 62, "bright_cyan"), "bright_cyan") + c("╣\n", "bright_cyan")
+    Takes the nested indicator_thresholds from config.py (e.g. {'rsi': {'uptrend': {'ob': 75}}})
+    and produces flat keys like 'rsi_uptrend_ob' with their corresponding values.
+    This avoids storing dicts as string representations in the CSV.
+    """
+    items = []
+    for k, v in d.items():
+        key = f"{prefix}_{k}" if prefix else k
+        if isinstance(v, dict):
+            items.extend(flatten_thresholds(v, key))
+        else:
+            items.append((key, v))
+    return items
 
+def record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state, file):
+    # Flatten nested config.indicator_thresholds into flat key-value pairs
+    symbol = state.trade_ledger[next(iter(state.trade_ledger))]["symbol"]
+    flat = flatten_thresholds(thresholds)
+
+    # Base trading stats columns
+    header = ['id','symbol', 'profit', 'total_trades',
+            'buys_ran', 'sells_ran', 'wins',
+            'losses', 'win_rate', 'active_trades']
+
+    # Append all indicator threshold keys as additional CSV columns
+    header.extend([k for k, v in flat])
+
+    total_trades = state.buys_ran + state.sells_ran
+
+    # Base trading stats values
+    data = (thresholds['id'], symbol, state.profit, total_trades, state.buys_ran, state.sells_ran, win_count, loss_count, win_rate, len(active))
+
+    # Append all indicator threshold values to match the header columns
+    data += tuple(v for k, v in flat)
+    file_exists = os.path.isfile(file)
+    with open(file, 'a', newline='') as csvfile:
+        writer = csv.writer(csvfile)
+        if not file_exists:
+            writer.writerow(header)
+        writer.writerow(data)
+
+
+
+def record_trial_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, indicator_thresholds, state):
+    # Flatten nested config.indicator_thresholds into flat key-value pairs
+    flat = flatten_thresholds(indicator_thresholds)
+
+    # Base trading stats columns
+    header = ['symbol', 'profit', 'total_trades',
+            'buys_ran', 'sells_ran', 'wins',
+            'losses', 'win_rate', 'active_trades']
+
+    # Append all indicator threshold keys as additional CSV columns
+    header.extend([k for k, v in flat])
+
+    total_trades = state.buys_ran + state.sells_ran
+
+    # Base trading stats values
+    data = (state.trade_ledger[next(iter(state.trade_ledger))]["symbol"], state.profit, total_trades, state.buys_ran, state.sells_ran, win_count, loss_count, win_rate, len(active))
+
+    # Append all indicator threshold values to match the header columns
+    data += tuple(v for k, v in flat)
+    file_exists = os.path.isfile('trials.csv')
+    with open('trials.csv', 'a', newline='') as csvfile:
+        writer = csv.writer(csvfile)
+        if not file_exists:
+            writer.writerow(header)
+        writer.writerow(data)
+
+
+
+def get_trade_data(trade_ledger, balance, profit, buys_ran, sells_ran):
     wins = []
     losses = []
     active = []
@@ -120,30 +178,40 @@ def print_trade_summary(trade_ledger, balance, profit, buys_ran, sells_ran):
     win_rate = (win_count / (win_count + loss_count) * 100) if (win_count + loss_count) > 0 else 0.0
     total_win_amount = sum(w[1]["profit"] for w in wins)
     total_loss_amount = sum(l[1]["profit"] for l in losses)
-    profit_color = "bright_green" if profit >= 0 else "bright_red"
+
+    return wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount
+
+def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, state):
+    """Pretty-print trade summary at the end of a backtest."""
+    sep = c("=" * 64, "bright_cyan")
+    thin_sep = c("-" * 64, "cyan")
+    box_sep = c("╔" + c("═" * 62, "bright_cyan"), "bright_cyan") + c("╗\n", "bright_cyan")
+    box_bot = c("╚" + c("═" * 62, "bright_cyan"), "bright_cyan" + "_" + c("╝", "bright_cyan"))
+    mid_sep = c("╠" + c("═" * 62, "bright_cyan"), "bright_cyan") + c("╣\n", "bright_cyan")
+    profit_color = "bright_green" if state.profit >= 0 else "bright_red"
     gain_color = "bright_green"
     loss_color_val = "bright_red"
 
     print(f"\n{box_sep}")
     print(c("  ┃  🚀  B A C K T E S T   C O M P L E T E  🚀  ┃", "bright_yellow"))
     print(c("  ┃" + " " * 60 + "┃", "bright_cyan"))
-    print(c("  ┃" + f"  Total Trades: {buys_ran + sells_ran}  |  P/L: {profit:>+12,.4f}  ┃".ljust(62), profit_color))
+    print(c("  ┃" + f"  Total Trades: {state.buys_ran + state.sells_ran}  |  P/L: {state.profit:>+12,.4f}  ┃".ljust(62), profit_color))
     print(f"{box_bot}\n")
 
     # --- Overview ---
     print(c("  ║  TRADE OVERVIEW", "bright_cyan"))
     print(f"  {mid_sep}")
-    print(f"    {c('Total Buys:', 'bright_white'):>14} {buys_ran:<5}")
-    print(f"    {c('Total Sells:', 'bright_white'):>14} {sells_ran:<5}")
+    print(f"    {c('Total Buys:', 'bright_white'):>14} {state.buys_ran:<5}")
+    print(f"    {c('Total Sells:', 'bright_white'):>14} {state.sells_ran:<5}")
     print(f"    {c('Active Trades:', 'bright_white'):>14} {len(active):<5}")
     print(f"    {c('Win Rate:', 'bright_white'):>14} {win_rate:.1f}%")
 
     # --- Financial Summary ---
     print(c("\n  ║  FINANCIAL SUMMARY", "bright_cyan"))
     print(f"  {mid_sep}")
-    print(f"    {c('Starting Balance:', 'bright_white'):>18} {c(f'{balance - profit:>14,.4f}', 'bright_white')}")
-    print(f"    {c('Current Balance:', 'bright_white'):>18} {c(f'{balance:>14,.4f}', 'bright_cyan')}")
-    print(f"    {c('Total P/L:', 'bright_white'):>18} {c(f'{profit:>+14,.4f}', profit_color)}")
+    print(f"    {c('Starting Balance:', 'bright_white'):>18} {c(f'{state.balance - state.profit:>14,.4f}', 'bright_white')}")
+    print(f"    {c('Current Balance:', 'bright_white'):>18} {c(f'{state.balance:>14,.4f}', 'bright_cyan')}")
+    print(f"    {c('Total P/L:', 'bright_white'):>18} {c(f'{state.profit:>+14,.4f}', profit_color)}")
     if total_win_amount or total_loss_amount:
         print(f"    {c('Total Gains:', 'bright_white'):>18} {c(f'{total_win_amount:>+14,.4f}', gain_color)}")
         print(f"    {c('Total Losses:', 'bright_white'):>18} {c(f'{total_loss_amount:>+14,.4f}', loss_color_val)}")
@@ -196,7 +264,7 @@ def print_trade_summary(trade_ledger, balance, profit, buys_ran, sells_ran):
     hdr = c(f"    {'ID':<18} | {'Symbol':<8} | {'Status':<12} | {'Qty':>5} | {'Total Cost':>10} | {'Buy Price':>9} | {'Sell Price':>10} | {'Buy Date':>12} | {'Sell Date':>12} | {'Profit':>9}", "bright_white")
     print(hdr)
     print(f"    {'-'*18} | {'-'*8} | {'-'*12} | {'-'*5} | {'-'*10} | {'-'*9} | {'-'*10} | {'-'*12} | {'-'*12} | {'-'*9}")
-    for tid, t in trade_ledger.items():
+    for tid, t in state.trade_ledger.items():
         if t["status"] == "SOLD":
             status_color = "bright_green" if t.get("profit", 0) >= 0 else "bright_red"
         else:

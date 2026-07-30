@@ -8,7 +8,42 @@ import pandas as pd
 import time
 import trade
 import config
+import logging
+import csv
+import genetic_testing
+import random
+import re
+import os
+import json
+from datetime import datetime
+LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 
+# Main logger → main.log
+main_logger = logging.getLogger("main-logger")
+main_logger.setLevel(logging.DEBUG)
+main_fh = logging.FileHandler("main.log", encoding="utf-8")
+main_fh.setLevel(logging.DEBUG)
+main_fh.setFormatter(logging.Formatter(LOG_FORMAT))
+main_logger.addHandler(main_fh)
+
+# Single trading state instance shared across modules
+#state = config.TradingState()
+
+# Backtest logger → backtest.log (date range + symbol based)
+def get_backtest_logger(symbol):
+    """Create a backtest logger with a filename based on the date range and symbol."""
+    logger = logging.getLogger("backtest-logger")
+    logger.setLevel(logging.DEBUG)
+    # Remove any existing handlers to avoid duplicates on repeated calls
+    logger.handlers.clear()
+    now = f'{datetime.now().hour}":{datetime.now().minute}'
+    safe_symbol = symbol.replace("/", "_")
+    filename = f"logs/{now}-{config.start_year}-{config.start_month}-{config.start_day}-{config.end_year}-{config.end_month}-{config.end_day}-{safe_symbol}-backtest.log"
+    fh = logging.FileHandler(filename, encoding="utf-8")
+    fh.setLevel(logging.DEBUG)
+    fh.setFormatter(logging.Formatter(LOG_FORMAT))
+    logger.addHandler(fh)
+    return logger
 crypto_client = CryptoHistoricalDataClient()
 stock_client = StockHistoricalDataClient(config.api_key, config.secret_key)
 option_client = OptionHistoricalDataClient(config.api_key, config.secret_key)
@@ -86,7 +121,10 @@ def calculateATR(frame, period=14):
     atr = tr.rolling(window=period).mean()
     return (atr / frame.close) * 100
 
-def backtest(request_params, bars, symbol):
+def backtest(request_params, bars, symbol, thresholds, genetic_test_file,state):
+    if thresholds == "":
+        thresholds = config.indicator_thresholds
+    test_logger = get_backtest_logger(symbol)
 
     tf_str = str(request_params.timeframe)  # e.g., '1 Day'
 
@@ -105,10 +143,9 @@ def backtest(request_params, bars, symbol):
         row = bars.df.loc[(symbol, ts)]
         date = ts.date()
 
-        #print(f"\n{'='*50}")
-        #print(f"Date: {date}")
-        #print(f"OHLC: O={row.open:.2f} H={row.high:.2f} L={row.low:.2f} C={row.close:.2f} | Vol={row.volume}")
-       # print(type(macd),type(macd_signal),type(macd_hist))
+        test_logger.info(f"\n{'='*50}")
+        test_logger.info(f"Date: {date}")
+        test_logger.info(f"OHLC: O={row.open:.2f} H={row.high:.2f} L={row.low:.2f} C={row.close:.2f} | Vol={row.volume}")
 
 
        # print(macd.iloc[len(macd)-1])
@@ -123,13 +160,7 @@ def backtest(request_params, bars, symbol):
         macd_sig_prev_val = macd_signal[macd_sig_prev_idx] if macd_sig_prev_idx in macd_signal.index else macd_sig_val
         macd_hist_prev_val = macd_hist[macd_hist_prev_idx] if macd_hist_prev_idx in macd_hist.index else macd_hist_val
         volume_val = volume[(symbol,ts)]
-       # print(f'MACD: {macd_val} | MACD HIST: {macd_hist_val} | MACD Signal: {macd_sig_val}')
-       #print("MACD: ", macd, macd.iloc[len(macd)-1])
-       # print("MACD: ",macd_val,macd_prev_val)
-       # print("MACD HIST: ", macd_hist,macd_hist.iloc[len(macd_hist)-1])
-       # print("MACD HIST: ", macd_hist_val, macd_hist_prev_val)
-       # print("MACD SIGNAL: ", macd_signal, macd_signal.iloc[len(macd_signal)-1])
-       # print("MACD SIGNAL: ", macd_sig_val, macd_sig_prev_val)
+        test_logger.info(f'MACD: {macd_val} | MACD HIST: {macd_hist_val} | MACD Signal: {macd_sig_val}')
         bb_u = bb_upper[(symbol, ts)]
         bb_m = bb_mid[(symbol, ts)]
         bb_l = bb_lower[(symbol, ts)]
@@ -163,16 +194,14 @@ def backtest(request_params, bars, symbol):
             isItABuy = "unknown"
 
         if isItABuy != "unknown":
-            global balance
-            global profit
-            global buys_ran
-            global sells_ran
-            global ledger
-            balance = config.balance
-            profit = config.profit
-            buys_ran = config.buys_ran
-            sells_ran = config.sells_ran
-            ledger = config.ledger
+            # Sync state from config (updated by trade.backtest_trade)
+            #state.ledger = config.ledger
+            #state.balance = config.balance
+            #state.profit = config.profit
+            #state.buys_ran = config.buys_ran
+            #state.sells_ran = config.sells_ran
+            #state.txid = config.txid
+            #state.trade_ledger = config.trade_ledger
             indicator_check = {
                 "RSI": "NEUTRAL",
                 "VOLUME": "NEUTRAL",
@@ -198,19 +227,20 @@ def backtest(request_params, bars, symbol):
             ema_deviation = abs(ten_ema_val - two_hundred_ema_val) / two_hundred_ema_val * 100
 
             # Fast momentum override: strong 1-day move = immediate trend flip
-            if abs(ret_1d) >= 2.0:
+            trend_t = thresholds
+            if abs(ret_1d) >= trend_t['ret_1d_strong']:  # default 2.0
                 position = "STRONG UPTREND" if ret_1d > 0 else "STRONG DOWNTREND"
-            elif abs(ret_3d) >= 2.5:
+            elif abs(ret_3d) >= trend_t['ret_3d_strong']:  # default 2.5
                 position = "STRONG UPTREND" if ret_3d > 0 else "STRONG DOWNTREND"
-            elif abs(ret_3d) >= 1.0:
+            elif abs(ret_3d) >= trend_t['ret_3d_mild']:  # default 1.0
                 position = "UPTREND" if ret_3d > 0 else "DOWNTREND"
-            elif abs(ret_5d) >= 1.0:
+            elif abs(ret_5d) >= trend_t['ret_5d_mild']:  # default 1.0
                 position = "UPTREND" if ret_5d > 0 else "DOWNTREND"
             elif ten_ema_val > twenty_ema_val:
                 position = "UPTREND"
             elif ten_ema_val < twenty_ema_val:
                 position = "DOWNTREND"
-            elif ema_deviation < 3.0:
+            elif ema_deviation < trend_t['ema_deviation']:  # default 3.0
                 position = "RANGING"
             elif ten_ema_val > two_hundred_ema_val:
                 position = "UPTREND"
@@ -244,46 +274,47 @@ def backtest(request_params, bars, symbol):
             # In a strong downtrend, RSI 30-50 = bearish momentum (not "npeutral"),
             #   and bounces to 50-60 are overbought, not neutral.
             # In ranging, standard thresholds apply.
+            rsi_t = thresholds
             if position in ("STRONG UPTREND", "UPTREND"):
-                if rsi_val > 75:
+                if rsi_val > rsi_t['rsi_ob_uptrend']:  # default 75
                     indicator_check["TREND SCORE"] -= 2
                     indicator_check["RSI"] = "OVERBOUGHT"
-                elif rsi_val > 55:
+                elif rsi_val > rsi_t['rsi_bull_uptrend']:  # default 55
                     indicator_check["TREND SCORE"] -= 1
                     indicator_check["RSI"] = "BULLISH"
-                elif rsi_val > 40:
+                elif rsi_val > rsi_t['rsi_osc_uptrend']:  # default 40
                     indicator_check["RSI"] = "RANGING"
-                elif rsi_val > 30:
+                elif rsi_val > rsi_t['rsi_os_uptrend']:  # default 30
                     indicator_check["TREND SCORE"] += 1
                     indicator_check["RSI"] = "OVERSOLD"  # pullback in uptrend
                 else:
                     indicator_check["TREND SCORE"] += 2
                     indicator_check["RSI"] = "OVERSOLD"  # deep pullback in uptrend
             elif position in ("STRONG DOWNTREND", "DOWNTREND"):
-                if rsi_val > 60:
+                if rsi_val > rsi_t['rsi_ob_downtrend']:  # default 60
                     indicator_check["TREND SCORE"] -= 2
                     indicator_check["RSI"] = "OVERBOUGHT"
-                elif rsi_val > 45:
+                elif rsi_val > rsi_t['rsi_bear_downtrend']:  # default 45
                     indicator_check["TREND SCORE"] -= 1
                     indicator_check["RSI"] = "BEARISH"
-                elif rsi_val > 30:
+                elif rsi_val > rsi_t['rsi_osc_downtrend']:  # default 30
                     indicator_check["RSI"] = "RANGING"
-                elif rsi_val > 20:
+                elif rsi_val > rsi_t['rsi_os_downtrend']:  # default 20
                     indicator_check["TREND SCORE"] += 1
                     indicator_check["RSI"] = "OVERSOLD"  # bounce in downtrend
                 else:
                     indicator_check["TREND SCORE"] += 2
                     indicator_check["RSI"] = "OVERSOLD"  # deep oversold in downtrend
             else:  # RANGING — standard thresholds
-                if rsi_val > 70:
+                if rsi_val > rsi_t['rsi_ob_range']:  # default 70
                     indicator_check["TREND SCORE"] -= 2
                     indicator_check["RSI"] = "OVERBOUGHT"
-                elif rsi_val > 55:
+                elif rsi_val > rsi_t['rsi_bull_range']:  # default 55
                     indicator_check["TREND SCORE"] -= 1
                     indicator_check["RSI"] = "BULLISH"
-                elif rsi_val > 45:
+                elif rsi_val > rsi_t['rsi_osc_range']:  # default 45
                     indicator_check["RSI"] = "RANGING"
-                elif rsi_val > 30:
+                elif rsi_val > rsi_t['rsi_os_range']:  # default 30
                     indicator_check["TREND SCORE"] += 1
                     indicator_check["RSI"] = "OVERSOLD"
                 else:
@@ -298,22 +329,23 @@ def backtest(request_params, bars, symbol):
             # #
 
             # Touching Upper Bollinger Band
-            if bb_sma_pos >= 95:
+            bb_t = thresholds
+            if bb_sma_pos >= bb_t['bb_touch_upper']:  # default 95
                 indicator_check["BB Touching Upper"] = True
                 indicator_check["VOLATILITY SCORE"] += 1
 
             # Approaching Upper Bollinger Band
-            elif bb_sma_pos >= 80:
+            elif bb_sma_pos >= bb_t['bb_approach_upper']:  # default 80
                 indicator_check["BB Touching Upper"] = "APPROACHING"
                 indicator_check["VOLATILITY SCORE"] += 0.5
 
             # Touching Lower Bollinger Band
-            if bb_sma_pos <= 5:
+            if bb_sma_pos <= bb_t['bb_touch_lower']:  # default 5
                 indicator_check["BB Touching Lower"] = True
                 indicator_check["VOLATILITY SCORE"] += 1
 
             # Approaching Lower Bollinger Band
-            elif bb_sma_pos <= 20:
+            elif bb_sma_pos <= bb_t['bb_approach_lower']:  # default 20
                 indicator_check["BB Touching Lower"] = "APPROACHING"
                 indicator_check["VOLATILITY SCORE"] += 0.5
 
@@ -334,11 +366,11 @@ def backtest(request_params, bars, symbol):
             else:
                 bw_deviation = 0
             #print(f"BW DEVIATION: {bw_deviation}\n")
-            if bw_deviation < -50:  # bandwidth 50%+ below average
+            if bw_deviation < bb_t['bb_bw_squeeze']:  # default -50 (50%+ below average)
                 indicator_check["BB Bandwidth"] = "Squeezing"
                 indicator_check["BB Volatility"] = "LOW"
                 indicator_check["VOLATILITY SCORE"] -= 1
-            elif bw_deviation > 50:  # bandwidth 50%+ above average
+            elif bw_deviation > bb_t['bb_bw_surge']:  # default 50 (50%+ above average)
                 indicator_check["BB Bandwidth"] = "Surging"
                 indicator_check["BB Volatility"] = "HIGH"
                 indicator_check["VOLATILITY SCORE"] += 1
@@ -357,12 +389,13 @@ def backtest(request_params, bars, symbol):
             # #
             # #
             # #
-            if volume_val >= 1.2:
+            vol_t = thresholds
+            if volume_val >= vol_t['vol_high']:  # default 1.2
                 indicator_check["VOLUME SCORE"] = 1
                 indicator_check["VOLUME"] = "HIGH"
-            if volume_val >= 0.8:
+            if volume_val >= vol_t['vol_neutral']:  # default 0.8
                 indicator_check["VOLUME"] = "NEUTRAL"
-            if volume_val < 0.8:
+            if volume_val < vol_t['vol_neutral']:  # default 0.8
                 indicator_check["VOLUME SCORE"] = -1
                 indicator_check["VOLUME"] = "LOW"
 
@@ -373,13 +406,14 @@ def backtest(request_params, bars, symbol):
             # #
             # #
             # #
+            atr_t = thresholds
             if atr_val is not None and atr_val > 0:
                 # Calculate ATR deviation from a baseline (using BB bandwidth average as proxy for historical volatility regime)
 
-                if atr_val > 3:  # absolute threshold fallback (e.g., 3% ATR of price)
+                if atr_val > atr_t['atr_high']:  # absolute threshold fallback (e.g., 3% ATR of price)
                     indicator_check["ATR"] = "HIGH VOLATILITY"
                     indicator_check["VOLATILITY SCORE"] += 1
-                elif atr_val < 0.7:  # absolute threshold fallback
+                elif atr_val < atr_t['atr_low']:  # absolute threshold fallback eg 0.7%
                     indicator_check["ATR"] = "LOW VOLATILITY"
                     indicator_check["VOLATILITY SCORE"] -= 1
                 else:
@@ -438,24 +472,25 @@ def backtest(request_params, bars, symbol):
             indicator_check["TRADE SCORE"] = trend_score + (volatility_score * 0.5) + volume_score
             trade_score = indicator_check["TRADE SCORE"]
 
-            if indicator_check["TRADE SCORE"] >= 3.0:
+            score_t = thresholds
+            if indicator_check["TRADE SCORE"] >= score_t['strong_buy']:  # default 3
                 isItABuy = "STRONG BUY"
-            elif indicator_check["TRADE SCORE"] >= 1.5:
+            elif indicator_check["TRADE SCORE"] >= score_t['buy']:  # default 1.5
                 isItABuy = "BUY"
-            elif indicator_check["TRADE SCORE"] <= -3.0:
+            elif indicator_check["TRADE SCORE"] <= score_t['strong_sell']:  # default -3
                 isItABuy = "STRONG SELL"
-            elif indicator_check["TRADE SCORE"] <= -0.5:
+            elif indicator_check["TRADE SCORE"] <= score_t['sell']:  # default -0.5
                 isItABuy = "SELL"
             else:
                 isItABuy = "HOLD"
-            print("==============================")
-            print(f'''Timestamp: {date}''')
-            print(f'''Indicator Check: {indicator_check}''')
-            print(f"TRADE SCORE: {trade_score}")
-            print(f"TREND SCORE: {trend_score}")
-            print(f"VOLUME SCORE: {volume_score}")
-            print(f"VOLATILITY SCORE: {volatility_score}")
-            print(f"What do?: {isItABuy}")
+            test_logger.info("==============================")
+            test_logger.info(f'''Timestamp: {date}''')
+            test_logger.info(f'''Indicator Check: {indicator_check}''')
+            test_logger.info(f"TRADE SCORE: {trade_score}")
+            test_logger.info(f"TREND SCORE: {trend_score}")
+            test_logger.info(f"VOLUME SCORE: {volume_score}")
+            test_logger.info(f"VOLATILITY SCORE: {volatility_score}")
+            test_logger.info(f"What do?: {isItABuy}")
             # Strategies
             # #
             # #
@@ -484,19 +519,27 @@ def backtest(request_params, bars, symbol):
         #print(f"Action to Take: {isItABuy}")
         #print(f"Active Trades: {config.txid}")
         if isItABuy == "STRONG BUY":
-            config.ledger, config.balance, config.profit, config.buys_ran, config.sells_ran, trade_id = trade.backtest_trade(symbol,row.open,isItABuy,date,None)
+            config.ledger, config.balance, config.profit, config.buys_ran, config.sells_ran, trade_id = trade.backtest_trade(symbol, row.open, isItABuy, date, None, state)
             if trade_id is not None:
                 config.txid.append(trade_id)
             #print(f"BUY LEDGER: {config.txid}")
         if isItABuy == "STRONG SELL" and len(config.txid) > 0:
-            #print(f"SELL DETECTED FOR {config.txid[0]}")
-            config.ledger, config.balance, config.profit, config.buys_ran, config.sells_ran, trade_id = trade.backtest_trade(symbol,row.open,isItABuy,date,config.txid[0])
+            test_logger.info(f"SELL DETECTED FOR {config.txid[0]}")
+            config.ledger, config.balance, config.profit, config.buys_ran, config.sells_ran, trade_id = trade.backtest_trade(symbol, row.open, isItABuy, date, config.txid[0], state)
     if len(config.ledger) > 0:
-        trade.print_trade_summary(config.ledger,config.balance,config.profit,config.buys_ran,config.sells_ran)
-    else:
-        print("No trades initiated.")
+        wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount = trade.get_trade_data(config.ledger, state.balance, state.profit, state.buys_ran, state.sells_ran)
+        trade.print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, state)
+        trade.record_trial_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state)
 
-def stock_backtest():
+        if genetic_test_file != "":
+            trade.record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state, genetic_test_file)
+    else:
+        test_logger.info("No trades initiated.")
+
+
+
+
+def stock_backtest(thresholds,genetic_test_file):
     #### SYMBOL ####
     dailyValues = {"time":[],}
 
@@ -510,11 +553,11 @@ def stock_backtest():
 
     bars = stock_client.get_stock_bars(request_params)
     # convert to dataframe
-    backtest(request_params, bars, config.stock_symbol)
+    backtest(request_params, bars, config.stock_symbol, thresholds, genetic_test_file)
 
 
 
-def crypto_backtest():
+def crypto_backtest(thresholds,genetic_test_file):
     #### SYMBOL ####
     dailyValues = {"time":[],}
 
@@ -528,7 +571,7 @@ def crypto_backtest():
 
     bars = crypto_client.get_crypto_bars(request_params)
     # convert to dataframe
-    backtest(request_params,bars,config.crypto_symbol)
+    backtest(request_params,bars,config.crypto_symbol,thresholds, genetic_test_file)
 
 def graph(request_params, bars, symbol):
 
@@ -720,8 +763,101 @@ def crypto_graph():
     # convert to dataframe
     graph(request_params, bars, config.crypto_symbol)
 
+def get_stock_bars_once():
+    request_params = StockBarsRequest(
+                            symbol_or_symbols=[config.stock_symbol],
+                            timeframe=config.timeframe,
+                            start=datetime(config.start_year, config.start_month, config.start_day),
+                            end=datetime(config.end_year, config.end_month, config.end_day)
+                     )
 
-crypto_backtest()
+
+    bars = stock_client.get_stock_bars(request_params)
+    return request_params, bars
+
+def get_crypto_bars_once():
+    request_params = CryptoBarsRequest(
+                            symbol_or_symbols=[config.crypto_symbol],
+                            timeframe=config.timeframe,
+                            start=datetime(config.start_year, config.start_month, config.start_day),
+                            end=datetime(config.end_year, config.end_month, config.end_day)
+                     )
+
+
+    bars = crypto_client.get_crypto_bars(request_params)
+    return request_params, bars
+
+def new_config():
+    ledger = config.ledger
+    balance = config.balance
+    profit = config.profit
+    buys_ran = config.buys_ran
+    sells_ran = config.sells_ran
+    txid = config.txid
+    trade_ledger = config.trade_ledger
+    return {"ledger":ledger,"balance":balance,"profit":profit,"buys_ran":buys_ran,
+        "sells_ran":sells_ran,"txid":txid,"trade_ledger":trade_ledger}
+
+
+def population_test(symbol, trade_type):
+    request_params,bars = "",""
+    if trade_type == "crypto":
+        request_params, bars = get_crypto_bars_once()
+        print()
+    elif trade_type == "stocks":
+        print()
+        request_params, bars = get_stock_bars_once()
+    else:
+        print("Choose a market.")
+        return
+
+    if request_params == "" or bars == "":
+        print("Did not receive market data.")
+        return
+
+    with open('populations/genesis.json') as population_data:
+        population = json.load(population_data)
+
+        # records specimen run based on genetic backtesting
+        generation_number = 0
+        gen_dir = 'populations/generations'
+        if os.path.isdir(gen_dir):
+            existing = [f for f in os.listdir(gen_dir) if f.endswith('.csv')]
+            if existing:
+                nums = []
+                for f in existing:
+                    m = re.search(rf'{config.period}-{symbol}-specimen-trials-generation-(\d+)', f)
+                    if m:
+                        nums.append(int(m.group(1)))
+                generation_number = max(nums) + 1 if nums else 0
+        file = f'populations/generations/{config.period}-{symbol}-specimen-trials-generation-{generation_number}.csv'
+
+        for specimen in population:
+
+            # Reset trading state for each specimen
+            #state.reset()
+            # Sync reset state back to config module
+            #config.ledger = state.ledger
+            #config.balance = state.balance
+            #config.profit = state.profit
+            #config.buys_ran = state.buys_ran
+            #config.sells_ran = state.sells_ran
+            #config.txid = state.txid
+            #config.trade_ledger = state.trade_ledger
+            state_config = new_config()
+            if trade_type == "crypto":
+                backtest(request_params,bars,config.crypto_symbol,specimen, file,state_config)
+                print()
+            elif trade_type == "stocks":
+                print()
+                backtest(request_params,bars,config.stock_symbol,specimen, file,state_config)
+
+
+#crypto_backtest("")
 #crypto_graph()
-#stock_backtest()
+#stock_backtest("")
 #stock_graph()
+
+#genetic_testing.breed(genetic_testing.generate_chromosome(),genetic_testing.generate_chromosome())
+genetic_testing.population_genesis()
+population_test(config.stock_symbol,"stocks")
