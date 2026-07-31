@@ -15,6 +15,8 @@ import random
 import re
 import os
 import json
+import genetic_testing
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 
@@ -97,19 +99,6 @@ def calculateBollingerBands(frame, period=20, num_std=2):
     bandwidth_min = bandwidth.min()
     bandwidth_avg = bandwidth.mean()
     sma_position = ((frame.close - lower)/(upper - lower) * 100) # percentage based on if closer to high or low band
-    #print(f"Upper: {upper.iloc[-1]:.4f}")
-    #print(f"SMA: {sma.iloc[-1]:.4f}")
-    #print(f"Lower: {lower.iloc[-1]:.4f}")
-    #print(f"Distance: {distance.iloc[-1]:.4f}")
-    #print(f"Med Dist Upper: {median_distance_from_upper.iloc[-1]:.4f}")
-    #print(f"Med Dist Lower: {median_distance_from_lower.iloc[-1]:.4f}")
-    #print(f"Bandwidth: {bandwidth.iloc[-1]:.4f}")
-    #print(f"BW Max: {bandwidth_max:.4f}")
-    #print(f"BW Min: {bandwidth_min:.4f}")
-    #print(f"BW Avg: {bandwidth_avg:.4f}")
-    #print(f"SMA Position: {sma_position.iloc[-1]:.4f}")
-
-
     return upper, sma, lower, distance, median_distance_from_upper, median_distance_from_lower, bandwidth, bandwidth_max, bandwidth_min, bandwidth_avg, sma_position
 
 # Average True Range
@@ -121,7 +110,7 @@ def calculateATR(frame, period=14):
     atr = tr.rolling(window=period).mean()
     return (atr / frame.close) * 100
 
-def backtest(request_params, bars, symbol, thresholds, genetic_test_file,state):
+def backtest(request_params, bars, symbol, thresholds, genetic_test_file, state):
     if thresholds == "":
         thresholds = config.indicator_thresholds
     test_logger = get_backtest_logger(symbol)
@@ -129,7 +118,6 @@ def backtest(request_params, bars, symbol, thresholds, genetic_test_file,state):
     tf_str = str(request_params.timeframe)  # e.g., '1 Day'
 
     periods = config.period_map.get(tf_str, config.period_map[config.period])
-    #close_value = bars.df.close
     volume = calculateVolume(bars.df, window=periods["volume"])
     rsi = calculateRSI(bars.df, period=periods["rsi"])
     macd, macd_signal, macd_hist = calculateMACD(bars.df, periods["macd_fast"], periods["macd_slow"], periods["macd_signal"])
@@ -138,7 +126,6 @@ def backtest(request_params, bars, symbol, thresholds, genetic_test_file,state):
     sma, ema, cma, ten_ema, ten_prev_ema, twenty_ema, prev_twenty_ema, fifty_ema, prev_fifty_ema, two_hundred_ema = calculateMovingAverages(bars.df, window=periods["sma"])
     # Print daily indicator values one-by-one for backtesting
     for ts in bars.df.index.get_level_values('timestamp').unique():
-        #time.sleep(4)
         isItABuy = "No"
         row = bars.df.loc[(symbol, ts)]
         date = ts.date()
@@ -147,8 +134,6 @@ def backtest(request_params, bars, symbol, thresholds, genetic_test_file,state):
         test_logger.info(f"Date: {date}")
         test_logger.info(f"OHLC: O={row.open:.2f} H={row.high:.2f} L={row.low:.2f} C={row.close:.2f} | Vol={row.volume}")
 
-
-       # print(macd.iloc[len(macd)-1])
         rsi_val = rsi[(symbol, ts)]
         macd_val = macd[(symbol, ts)]
         macd_sig_val = macd_signal[(symbol, ts)]
@@ -181,7 +166,6 @@ def backtest(request_params, bars, symbol, thresholds, genetic_test_file,state):
         prev_fifty_ema_val = prev_fifty_ema[(symbol,ts)]
         two_hundred_ema_val = two_hundred_ema[(symbol,ts)]
 
-
         # Multi-timeframe momentum signals using .shift() to correctly handle trading-day gaps
         close_series = bars.df.close[symbol]  # single-symbol series for reliable shifting
         ret_1d = (row.close - close_series.shift(1)[ts]) / close_series.shift(1)[ts] * 100
@@ -194,14 +178,7 @@ def backtest(request_params, bars, symbol, thresholds, genetic_test_file,state):
             isItABuy = "unknown"
 
         if isItABuy != "unknown":
-            # Sync state from config (updated by trade.backtest_trade)
-            #state.ledger = config.ledger
-            #state.balance = config.balance
-            #state.profit = config.profit
-            #state.buys_ran = config.buys_ran
-            #state.sells_ran = config.sells_ran
-            #state.txid = config.txid
-            #state.trade_ledger = config.trade_ledger
+
             indicator_check = {
                 "RSI": "NEUTRAL",
                 "VOLUME": "NEUTRAL",
@@ -491,48 +468,33 @@ def backtest(request_params, bars, symbol, thresholds, genetic_test_file,state):
             test_logger.info(f"VOLUME SCORE: {volume_score}")
             test_logger.info(f"VOLATILITY SCORE: {volatility_score}")
             test_logger.info(f"What do?: {isItABuy}")
-            # Strategies
-            # #
-            # #
-            # #
-            # Trend Pullback Buy
-            #isItABuy = "NOTHING"
-            #if (indicator_check["Trend Direction"] == "UPTREND" or indicator_check["Trend Direction"] == "STRONG UPTREND") and indicator_check["RSI"] == "OVERSOLD" and (
-            #    indicator_check["BB Touching Lower"] is True or indicator_check["BB Touching Lower"] == "APPROACHING"):
-            #            #if indicator_check["ATR"] == "NORMAL":
-            #            isItABuy = "BUY"
-            #if indicator_check["BB Touching Upper"] is True or indicator_check["RSI"] == "OVERBOUGHT": # or macd need to fix this
-            #    isItABuy = "SELL"
-#
-#            # Squeeze Breakout
-#            if indicator_check["BB Bandwidth"] == "Squeezing" or indicator_check["BB Outside Band"] is True:
-#                    isItABuy = "BUY"
 
 
 
-        #print(f"SMA: {sma_val:.4f} | EMA: {ema_val:.4f} | CMA: {cma_val:.4f} | 10 EMA: {ten_ema_val:.4f} | 20 EMA: {twenty_ema_val:.4f} | 50 EMA: {fifty_ema_val:.4f} | 200 EMA: {two_hundred_ema_val:.4f}")
-        #print(f"BB:  U={bb_u:.4f} M={bb_m:.4f} L={bb_l:.4f}")
-        #print(f"RSI: {rsi_val:.4f}")
-        #print(f"MACD: {macd_val:.4f} | Signal: {macd_sig_val:.4f} | Hist: {macd_hist_val:.4f}")
-        #print(f"ATR: {atr_val:.4f}")
-        #print(f"VOLUME: {volume_val:.4f}")
-        #print(f"Action to Take: {isItABuy}")
-        #print(f"Active Trades: {config.txid}")
+        test_logger.info(f"SMA: {sma_val:.4f} | EMA: {ema_val:.4f} | CMA: {cma_val:.4f} | 10 EMA: {ten_ema_val:.4f} | 20 EMA: {twenty_ema_val:.4f} | 50 EMA: {fifty_ema_val:.4f} | 200 EMA: {two_hundred_ema_val:.4f}")
+        test_logger.info(f"BB:  U={bb_u:.4f} M={bb_m:.4f} L={bb_l:.4f}")
+        test_logger.info(f"RSI: {rsi_val:.4f}")
+        test_logger.info(f"MACD: {macd_val:.4f} | Signal: {macd_sig_val:.4f} | Hist: {macd_hist_val:.4f}")
+        test_logger.info(f"ATR: {atr_val:.4f}")
+        test_logger.info(f"VOLUME: {volume_val:.4f}")
+        test_logger.info(f"Action to Take: {isItABuy}")
+        test_logger.info(f"Active Trades: {state.txid}")
         if isItABuy == "STRONG BUY":
-            config.ledger, config.balance, config.profit, config.buys_ran, config.sells_ran, trade_id = trade.backtest_trade(symbol, row.open, isItABuy, date, None, state)
+            state.ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, row.open, isItABuy, date, None, state)
             if trade_id is not None:
-                config.txid.append(trade_id)
-            #print(f"BUY LEDGER: {config.txid}")
-        if isItABuy == "STRONG SELL" and len(config.txid) > 0:
-            test_logger.info(f"SELL DETECTED FOR {config.txid[0]}")
-            config.ledger, config.balance, config.profit, config.buys_ran, config.sells_ran, trade_id = trade.backtest_trade(symbol, row.open, isItABuy, date, config.txid[0], state)
-    if len(config.ledger) > 0:
-        wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount = trade.get_trade_data(config.ledger, state.balance, state.profit, state.buys_ran, state.sells_ran)
-        trade.print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, state)
+                state.txid.append(trade_id)
+        if isItABuy == "STRONG SELL" and len(state.txid) > 0:
+            test_logger.info(f"SELL DETECTED FOR {state.txid[0]}")
+            state.ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, row.open, isItABuy, date, state.txid[0], state)
+    if len(state.ledger) > 0:
+        wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount = trade.get_trade_data(state.ledger, state.balance, state.profit, state.buys_ran, state.sells_ran)
+
         trade.record_trial_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state)
 
         if genetic_test_file != "":
             trade.record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state, genetic_test_file)
+        else:
+            trade.print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, state)
     else:
         test_logger.info("No trades initiated.")
 
@@ -549,11 +511,11 @@ def stock_backtest(thresholds,genetic_test_file):
                             start=datetime(config.start_year, config.start_month, config.start_day),
                             end=datetime(config.end_year, config.end_month, config.end_day)
                      )
-
+    state = new_config()
 
     bars = stock_client.get_stock_bars(request_params)
     # convert to dataframe
-    backtest(request_params, bars, config.stock_symbol, thresholds, genetic_test_file)
+    backtest(request_params, bars, config.stock_symbol, thresholds, genetic_test_file,state)
 
 
 
@@ -567,11 +529,11 @@ def crypto_backtest(thresholds,genetic_test_file):
                             start=datetime(config.start_year, config.start_month, config.start_day),
                             end=datetime(config.end_year, config.end_month, config.end_day)
                      )
-
+    state = new_config()
 
     bars = crypto_client.get_crypto_bars(request_params)
     # convert to dataframe
-    backtest(request_params,bars,config.crypto_symbol,thresholds, genetic_test_file)
+    backtest(request_params,bars,config.crypto_symbol,thresholds, genetic_test_file,state)
 
 def graph(request_params, bars, symbol):
 
@@ -788,27 +750,18 @@ def get_crypto_bars_once():
     return request_params, bars
 
 def new_config():
-    ledger = config.ledger
-    balance = config.balance
-    profit = config.profit
-    buys_ran = config.buys_ran
-    sells_ran = config.sells_ran
-    txid = config.txid
-    trade_ledger = config.trade_ledger
-    return {"ledger":ledger,"balance":balance,"profit":profit,"buys_ran":buys_ran,
-        "sells_ran":sells_ran,"txid":txid,"trade_ledger":trade_ledger}
-
+    state = config.TradingState()
+    state.reset()
+    return state
 
 def population_test(symbol, trade_type):
     request_params,bars = "",""
     if trade_type == "crypto":
         request_params, bars = get_crypto_bars_once()
-        print()
     elif trade_type == "stocks":
-        print()
         request_params, bars = get_stock_bars_once()
     else:
-        print("Choose a market.")
+        ("Choose a market.")
         return
 
     if request_params == "" or bars == "":
@@ -832,25 +785,18 @@ def population_test(symbol, trade_type):
                 generation_number = max(nums) + 1 if nums else 0
         file = f'populations/generations/{config.period}-{symbol}-specimen-trials-generation-{generation_number}.csv'
 
-        for specimen in population:
+        with ThreadPoolExecutor(max_workers=config.MAX_THREADS) as executor:
+            futures = []
+            for specimen in population:
+                state_config = new_config()
+                if trade_type == "crypto":
+                    futures.append(executor.submit(backtest, request_params, bars, config.crypto_symbol, specimen, file, state_config))
+                elif trade_type == "stocks":
+                    futures.append(executor.submit(backtest, request_params, bars, config.stock_symbol, specimen, file, state_config))
 
-            # Reset trading state for each specimen
-            #state.reset()
-            # Sync reset state back to config module
-            #config.ledger = state.ledger
-            #config.balance = state.balance
-            #config.profit = state.profit
-            #config.buys_ran = state.buys_ran
-            #config.sells_ran = state.sells_ran
-            #config.txid = state.txid
-            #config.trade_ledger = state.trade_ledger
-            state_config = new_config()
-            if trade_type == "crypto":
-                backtest(request_params,bars,config.crypto_symbol,specimen, file,state_config)
-                print()
-            elif trade_type == "stocks":
-                print()
-                backtest(request_params,bars,config.stock_symbol,specimen, file,state_config)
+            # Wait for all to complete
+            for future in futures:
+                future.result()
 
 
 #crypto_backtest("")
@@ -859,5 +805,6 @@ def population_test(symbol, trade_type):
 #stock_graph()
 
 #genetic_testing.breed(genetic_testing.generate_chromosome(),genetic_testing.generate_chromosome())
-genetic_testing.population_genesis()
+#genetic_testing.population_genesis()
 population_test(config.stock_symbol,"stocks")
+#genetic_testing.fitness_evaluation()

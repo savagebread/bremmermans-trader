@@ -7,13 +7,16 @@ api_key = "PKUCNIV3YVVVYBE6FBSNN6YYC3"
 secret_key = "C8Emn9WGYACbJ5HeWN6sULgSsuDRtEGKFs3UXnyfUHBL"
 
 # Symbols
-stock_symbol = "SPY"
+trade_for = "stocks"
+stock_symbol = "XOM"
 crypto_symbol = "ETH/USD"
 
 # Date Range
-start_year, start_month, start_day = 2026, 4, 28
-end_year, end_month, end_day = 2026, 7,28
+start_year, start_month, start_day = 2026, 1, 1
+end_year, end_month, end_day = 2026, 6,7
+balance = 1000000
 
+MAX_THREADS=100
 
 class TradingState:
     """Mutable trading state that gets reset between population specimens."""
@@ -23,7 +26,7 @@ class TradingState:
 
     def reset(self):
         self.ledger = []
-        self.balance = 1000000.0
+        self.balance = balance
         self.profit = 0.0
         self.buys_ran = 0
         self.sells_ran = 0

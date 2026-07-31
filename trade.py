@@ -3,22 +3,20 @@ import config
 import csv
 import os
 import re
+import threading
+import genetic_testing
 
 def get_active_trades(ledger):
     active_trades = {}
     active_trade_count = 0
-    #print(active_trade_count)
     for key, trades in ledger.items():
         if trades["status"] == "active trade":
-            #print(f"THIS TRADE ACTIVE {trades} {key}")
             active_trades[key] = trades.copy()
             active_trade_count += 1
-    #print(active_trade_count)
     return active_trades, active_trade_count
 
 def backtest_trade(symbol, current_price, action, timestamp, trade_id, state):
     active_trades, active_trade_total = get_active_trades(state.trade_ledger)
-    #print("TRADE LEDGER: ",state.trade_ledger)
 
     if config.max_active_trades >= active_trade_total and (action == "BUY" or action == "STRONG BUY"):
         trade_id = str(uuid.uuid4())
@@ -27,7 +25,6 @@ def backtest_trade(symbol, current_price, action, timestamp, trade_id, state):
             #print(f"Unable to initiate purchase, limited balance.\nCost: {purchase_price} Balance: {state.balance}")
             return state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id
 
-        #print(f"NEW UUID GENERATED {trade_id}")
         state.trade_ledger[trade_id] = {
             "symbol": symbol,
             "price": float(current_price),
@@ -39,21 +36,15 @@ def backtest_trade(symbol, current_price, action, timestamp, trade_id, state):
             "total cost": (float(config.shares_purchase_qty) * float(current_price))
         }
         state.balance -= purchase_price
-        #print(f"TRADE INITIATED: {trade_id}, {state.trade_ledger}")
-        #print(state.trade_ledger[trade_id])
         state.buys_ran += 1
         return state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id
 
     if (action == "SELL" or action == "STRONG SELL") and len(active_trades) > 0:
-        #print(f"TRADE LEDGER KEYS {state.trade_ledger.keys()} {trade_id}")
         if trade_id not in dict(active_trades):
             trade_id = next(iter(active_trades))
         purchase_price = state.trade_ledger[trade_id]["purchase price"]
         sell_price = current_price
         share_qty = state.trade_ledger[trade_id]["share qty"]
-
-        #print(f"INITIATING SELL ACTION FOR {trade_id}")
-        #print(f"SHARE BOUGHT AT: {purchase_price} SHARE SOLD AT: {sell_price} PROFIT MADE: {(sell_price - purchase_price)}")
         trade_profit = ((sell_price * share_qty) - (purchase_price * share_qty))
         state.trade_ledger[trade_id]["status"] = "SOLD"
         state.trade_ledger[trade_id]["action"] = "SELL"
@@ -61,7 +52,6 @@ def backtest_trade(symbol, current_price, action, timestamp, trade_id, state):
         state.trade_ledger[trade_id]["profit"] = float(trade_profit)
         state.trade_ledger[trade_id]["sell_price"] = float(current_price)
         state.balance += (sell_price * share_qty)
-        #print(f"Profit: {state.trade_ledger[trade_id]['profit']}\n Balance: {state.balance}")
         state.profit += trade_profit
         state.sells_ran += 1
 
@@ -105,8 +95,11 @@ def flatten_thresholds(d, prefix=""):
         else:
             items.append((key, v))
     return items
+# Thread Lock for Speciment recording
+_specimen_lock = threading.Lock()
 
 def record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state, file):
+
     # Flatten nested config.indicator_thresholds into flat key-value pairs
     symbol = state.trade_ledger[next(iter(state.trade_ledger))]["symbol"]
     flat = flatten_thresholds(thresholds)
@@ -114,24 +107,28 @@ def record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, t
     # Base trading stats columns
     header = ['id','symbol', 'profit', 'total_trades',
             'buys_ran', 'sells_ran', 'wins',
-            'losses', 'win_rate', 'active_trades']
+            'losses', 'win_rate', 'active_trades' ,'total_win_amount', 'total_loss_amount', 'fitness_score']
 
     # Append all indicator threshold keys as additional CSV columns
     header.extend([k for k, v in flat])
 
     total_trades = state.buys_ran + state.sells_ran
 
+    fitness_score = genetic_testing.compute_fitness(win_count,loss_count,total_win_amount,total_loss_amount, total_trades,state.profit,win_rate)
+
     # Base trading stats values
-    data = (thresholds['id'], symbol, state.profit, total_trades, state.buys_ran, state.sells_ran, win_count, loss_count, win_rate, len(active))
+    data = (thresholds['id'], symbol, state.profit, total_trades, state.buys_ran, state.sells_ran, win_count, loss_count, win_rate, len(active), total_win_amount, total_loss_amount,fitness_score)
 
     # Append all indicator threshold values to match the header columns
     data += tuple(v for k, v in flat)
-    file_exists = os.path.isfile(file)
-    with open(file, 'a', newline='') as csvfile:
-        writer = csv.writer(csvfile)
-        if not file_exists:
-            writer.writerow(header)
-        writer.writerow(data)
+    with _specimen_lock:
+        file_exists = os.path.isfile(file)
+
+        with open(file, 'a', newline='') as csvfile:
+            writer = csv.writer(csvfile)
+            if not file_exists:
+                writer.writerow(header)
+            writer.writerow(data)
 
 
 
@@ -142,7 +139,7 @@ def record_trial_run(wins, losses, active, win_count, loss_count, win_rate, tota
     # Base trading stats columns
     header = ['symbol', 'profit', 'total_trades',
             'buys_ran', 'sells_ran', 'wins',
-            'losses', 'win_rate', 'active_trades']
+            'losses', 'win_rate', 'active_trades', 'total_win_amount', 'total_loss_amount']
 
     # Append all indicator threshold keys as additional CSV columns
     header.extend([k for k, v in flat])
@@ -150,7 +147,7 @@ def record_trial_run(wins, losses, active, win_count, loss_count, win_rate, tota
     total_trades = state.buys_ran + state.sells_ran
 
     # Base trading stats values
-    data = (state.trade_ledger[next(iter(state.trade_ledger))]["symbol"], state.profit, total_trades, state.buys_ran, state.sells_ran, win_count, loss_count, win_rate, len(active))
+    data = (state.trade_ledger[next(iter(state.trade_ledger))]["symbol"], state.profit, total_trades, state.buys_ran, state.sells_ran, win_count, loss_count, win_rate, len(active), total_win_amount, total_loss_amount)
 
     # Append all indicator threshold values to match the header columns
     data += tuple(v for k, v in flat)
