@@ -16,7 +16,7 @@ start_year, start_month, start_day = 2026, 1, 1
 end_year, end_month, end_day = 2026, 6,7
 balance = 1000000
 
-MAX_THREADS=100
+MAX_THREADS=200
 
 class TradingState:
     """Mutable trading state that gets reset between population specimens."""

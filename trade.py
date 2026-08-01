@@ -98,6 +98,27 @@ def flatten_thresholds(d, prefix=""):
 # Thread Lock for Speciment recording
 _specimen_lock = threading.Lock()
 
+def sort_csv_by_fitness(file="genetic_results.csv"):
+    """Sort the specimen CSV by fitness_score (descending) and overwrite the file."""
+    if not os.path.isfile(file):
+        print(f"File not found: {file}")
+        return
+
+    with open(file, 'r', newline='') as csvfile:
+        reader = csv.reader(csvfile)
+        header = next(reader)
+        rows = list(reader)
+
+    # Sort by fitness_score descending (highest fitness first)
+    # fitness_score is at index 11 in the header
+    score_idx = header.index('fitness_score')
+    rows.sort(key=lambda r: float(r[score_idx]) if r[score_idx] else 0.0, reverse=True)
+
+    with open(file, 'w', newline='') as csvfile:
+        writer = csv.writer(csvfile)
+        writer.writerow(header)
+        writer.writerows(rows)
+
 def record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state, file):
 
     # Flatten nested config.indicator_thresholds into flat key-value pairs
@@ -115,7 +136,6 @@ def record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, t
     total_trades = state.buys_ran + state.sells_ran
 
     fitness_score = genetic_testing.compute_fitness(win_count,loss_count,total_win_amount,total_loss_amount, total_trades,state.profit,win_rate)
-
     # Base trading stats values
     data = (thresholds['id'], symbol, state.profit, total_trades, state.buys_ran, state.sells_ran, win_count, loss_count, win_rate, len(active), total_win_amount, total_loss_amount,fitness_score)
 
@@ -129,8 +149,6 @@ def record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, t
             if not file_exists:
                 writer.writerow(header)
             writer.writerow(data)
-
-
 
 def record_trial_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, indicator_thresholds, state):
     # Flatten nested config.indicator_thresholds into flat key-value pairs
