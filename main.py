@@ -5,20 +5,13 @@ from datetime import datetime
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import time
 import trade
 import config
 import logging
-import csv
 import genetic_testing
-import random
-import re
-import sys
 import os
 import json
-import genetic_testing
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 import sys
 LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 
@@ -64,7 +57,8 @@ stock_client = StockHistoricalDataClient(config.api_key, config.secret_key)
 option_client = OptionHistoricalDataClient(config.api_key, config.secret_key)
 
 def calculateVolume(frame, window=20):
-    return frame.volume.rolling(window=window).mean()
+    avg = frame.volume.rolling(window=window).mean()
+    return frame.volume / avg
 
 def calculateMovingAverages(frame, window=5):
     sma = frame.close.rolling(window=window).mean()
@@ -635,7 +629,7 @@ def population_test(symbol, trade_type, generation, max_population):
     elif trade_type == "stocks":
         request_params, bars = get_stock_bars_once(symbol)
     else:
-        ("Choose a market.")
+        print("Choose a market.")
 
     if request_params == "" or bars == "":
         print("Did not receive market data.")
@@ -654,7 +648,8 @@ def population_test(symbol, trade_type, generation, max_population):
     #print(f"Using Generation File: {generation_file} and Trial File: {trial_results_file}\n")
     with open(generation_file) as population_data:
         population = json.load(population_data)
-
+        diversity = genetic_testing.measure_diversity(population)
+        print(f"Diversity: {diversity}")
         # records specimen run based on genetic backtesting
         # if file doesn't exist lets go ahead and calculate, if not use existing data
         if not os.path.isfile(trial_results_file):
@@ -669,35 +664,37 @@ def population_test(symbol, trade_type, generation, max_population):
                     future.result()
         else:
             print(f"{trial_results_file} already exists")
+
     if os.path.isfile(trial_results_file):
         #print("Running csv fitness sorting")
         trade.sort_csv_by_fitness(trial_results_file)
         #print("Recording Fitness Score Averages")
-        fitness_average, average_profit = genetic_testing.record_fitness_score_average(trial_results_file, generation)
+        df = pd.read_csv(trial_results_file)
+        average_profit = df["profit"].mean()
+        fitness_average = df["fitness_score"].mean()
 
         fitness_average, top_performers = genetic_testing.fitness_evaluation(trial_results_file, generation, safe_symbol, max_population)
         #print(f"Fitness evaluation complete: {fitness_average} {top_performers}")
-        return fitness_average, top_performers, average_profit
+        return fitness_average, top_performers, average_profit, diversity
 
     else:
         print(f"No trades recorded for {symbol} — skipping sort.")
 
 
 def main():
-    max_generations = 50
-    max_population = 200
     trials = []
-    if not os.path.exists('population/genesis.json'):
-        genetic_testing.population_genesis(max_population)
+    if not os.path.exists('populations/genesis.json'):
+        genetic_testing.population_genesis(config.max_population)
 
     symbol, trade_type = parse_args()
     config.stock_symbol = symbol
     # loop over generational population test
-    for generation in range(max_generations):
+    for generation in range(config.max_generations):
         #print(generation)
         #print(f'Starting Generation: {generation}')
-        fitness_average, top_performers, average_profit = population_test(symbol, trade_type, generation, max_population)
-        trials.append({"fitness_average":fitness_average, "top_performers":top_performers, "profit_average": average_profit})
+        fitness_average, top_performers, average_profit, diversity = population_test(symbol, trade_type, generation, config.max_population)
+        trials.append({"fitness_average":fitness_average, "top_performers":top_performers, "profit_average": average_profit, "diversity":diversity})
+
         #print(f'Generation {generation} complete, beginning generation {generation+1}')
 
     # extract top 30% scores
