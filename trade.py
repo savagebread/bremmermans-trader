@@ -17,42 +17,87 @@ def get_active_trades(ledger):
 
 def backtest_trade(symbol, current_price, action, timestamp, trade_id, state):
     active_trades, active_trade_total = get_active_trades(state.trade_ledger)
+    max_shares = int(state.balance / current_price)
+    target_position_value = state.balance * config.risk_per_trade_pct
+    shares = min(max_shares, (target_position_value / current_price))
+    effective_buy_price = current_price * (1 + config.slippage_pct)
+    total_cost = effective_buy_price * shares
+    stop_loss = current_price - (current_price * config.stop_loss)
+    take_profit = current_price + (current_price * config.take_profit)
+    #print(f"Shares u could buy: {shares}")
 
-    if config.max_active_trades >= active_trade_total and (action == "BUY" or action == "STRONG BUY"):
+    if config.max_active_trades > active_trade_total and (action == "BUY" or action == "STRONG BUY"):
         trade_id = str(uuid.uuid4())
-        purchase_price = current_price * config.shares_purchase_qty
-        if purchase_price > state.balance:
-            #print(f"Unable to initiate purchase, limited balance.\nCost: {purchase_price} Balance: {state.balance}")
-            return state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id
+        #purchase_price = effective_buy_price * config.shares_purchase_qty
+        if total_cost > state.balance:
+            # Buy what we can afford
+            shares = float((state.balance) / effective_buy_price)
+            print(shares)
+            total_cost = effective_buy_price * shares
+            #print(f"Buying what we can afford: {total_cost}, {shares}, {current_price}")
+            if shares == 0:
+                return state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id
+        #else:
+            #shares = config.shares_purchase_qty  # or dynamic calculation
 
-        state.trade_ledger[trade_id] = {
-            "symbol": symbol,
-            "price": float(current_price),
-            "action": "BUY",
-            "buy_timestamp": timestamp,
-            "status": "active trade",
-            "share qty": config.shares_purchase_qty,
-            "purchase price": float(current_price),
-            "total cost": (float(config.shares_purchase_qty) * float(current_price))
-        }
-        state.balance -= purchase_price
-        state.buys_ran += 1
+        if shares != 0:
+            state.trade_ledger[trade_id] = {
+                "symbol": symbol,
+                "price": float(current_price),
+                "action": "BUY",
+                "buy_timestamp": timestamp,
+                "status": "active trade",
+                "share qty": shares,
+                "purchase price": effective_buy_price,
+                "total cost": total_cost,
+                "stop_loss": stop_loss,
+                "take_profit": take_profit,
+                "balance after trade": state.balance - total_cost
+            }
+            state.balance -= total_cost
+            state.buys_ran += 1
         return state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id
 
     if (action == "SELL" or action == "STRONG SELL") and len(active_trades) > 0:
+        symbol_trade = None
+        for tid, t in active_trades.items():
+            if t["symbol"] == symbol:
+                symbol_trade = (tid, t)
+                break
+
+        if symbol_trade:
+            trade_id = symbol_trade[0]
+        elif trade_id in active_trades:
+            pass  # keep existing trade_id
+        else:
+            trade_id = next(iter(active_trades))  # fallback: any trade
+
         if trade_id not in dict(active_trades):
             trade_id = next(iter(active_trades))
         purchase_price = state.trade_ledger[trade_id]["purchase price"]
-        sell_price = current_price
         share_qty = state.trade_ledger[trade_id]["share qty"]
-        trade_profit = ((sell_price * share_qty) - (purchase_price * share_qty))
+        effective_sell_price = current_price * (1 - config.slippage_pct)
+        proceeds = effective_sell_price * share_qty
+        trade_profit = ((effective_sell_price * share_qty) - (purchase_price * share_qty))
         state.trade_ledger[trade_id]["status"] = "SOLD"
         state.trade_ledger[trade_id]["action"] = "SELL"
         state.trade_ledger[trade_id]["sell_timestamp"] = timestamp
         state.trade_ledger[trade_id]["profit"] = float(trade_profit)
-        state.trade_ledger[trade_id]["sell_price"] = float(current_price)
-        state.balance += (sell_price * share_qty)
+        state.trade_ledger[trade_id]["sell_price"] = effective_sell_price
+
+        state.trade_ledger[trade_id].update({
+            "slippage_pct": config.slippage_pct,
+            "effective_buy_price": effective_buy_price,
+            "effective_sell_price": effective_sell_price,
+            "balance after trade": state.balance + proceeds
+        })
+
+        state.balance += proceeds
         state.profit += trade_profit
+
+        #trade_profit = proceeds - (purchase_price * share_qty)
+        #print(config.timeframe,config.timeframe_file_name,config.period)
+        #print(f"Sell performed, {trade_id}, {state.trade_ledger[trade_id]["buy_timestamp"]}: {purchase_price}, {timestamp}: {effective_sell_price}")
         state.sells_ran += 1
 
     return state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id
@@ -243,7 +288,9 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
             total_cost = t["total cost"]
             buy_ts = t.get("buy_timestamp", "N/A")
             sell_ts = t.get("sell_timestamp", "N/A")
-            print(f"    {tid[:8]}...  | {t['symbol']:<8} | {qty} shares | Buy: {c(f'{buy_p:>8.4f}', 'white')}  >  Sell: {c(f'{sell_p:>8.4f}', 'cyan')}  | Total: {c(f'{total_cost:>8.4f}', 'white')}  | {c(f'Buy: {buy_ts}', 'bright_white')}  >  {c(f'Sell: {sell_ts}', 'cyan')}  | {c(f'Profit: {pr:>+9.4f}', 'bright_green')}")
+            bal = t.get("balance after trade", "N/A")
+            bal_str = f"{bal:>12,.4f}" if isinstance(bal, (int, float)) else str(bal)
+            print(f"    {tid[:8]}...  | {t['symbol']:<8} | {qty} shares | Buy: {c(f'{buy_p:>8.4f}', 'white')}  >  Sell: {c(f'{sell_p:>8.4f}', 'cyan')}  | Total: {c(f'{total_cost:>8.4f}', 'white')}  | {c(f'Buy: {buy_ts}', 'bright_white')}  >  {c(f'Sell: {sell_ts}', 'cyan')}  | {c(f'Profit: {pr:>+9.4f}', 'bright_green')}  | Balance: {c(bal_str, 'bright_cyan')}")
 
     # --- Losses ---
     if losses:
@@ -257,7 +304,9 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
             total_cost = t["total cost"]
             buy_ts = t.get("buy_timestamp", "N/A")
             sell_ts = t.get("sell_timestamp", "N/A")
-            print(f"    {tid[:8]}...  | {t['symbol']:<8} | {qty} shares | Buy: {c(f'{buy_p:>8.4f}', 'white')}  >  Sell: {c(f'{sell_p:>8.4f}', 'cyan')}  | Total: {c(f'{total_cost:>8.4f}', 'white')}  | {c(f'Buy: {buy_ts}', 'bright_white')}  >  {c(f'Sell: {sell_ts}', 'cyan')}  | {c(f'Profit: {pr:>+9.4f}', 'bright_red')}")
+            bal = t.get("balance after trade", "N/A")
+            bal_str = f"{bal:>12,.4f}" if isinstance(bal, (int, float)) else str(bal)
+            print(f"    {tid[:8]}...  | {t['symbol']:<8} | {qty} shares | Buy: {c(f'{buy_p:>8.4f}', 'white')}  >  Sell: {c(f'{sell_p:>8.4f}', 'cyan')}  | Total: {c(f'{total_cost:>8.4f}', 'white')}  | {c(f'Buy: {buy_ts}', 'bright_white')}  >  {c(f'Sell: {sell_ts}', 'cyan')}  | {c(f'Profit: {pr:>+9.4f}', 'bright_red')}  | Balance: {c(bal_str, 'bright_cyan')}")
 
     # --- Active Trades ---
     if active:
@@ -276,9 +325,9 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
     # --- Ledger Table ---
     print(c("\n  ║  FULL LEDGER", "bright_cyan"))
     print(f"  {mid_sep}")
-    hdr = c(f"    {'ID':<18} | {'Symbol':<8} | {'Status':<12} | {'Qty':>5} | {'Total Cost':>10} | {'Buy Price':>9} | {'Sell Price':>10} | {'Buy Date':>12} | {'Sell Date':>12} | {'Profit':>9}", "bright_white")
+    hdr = c(f"    {'ID':<18} | {'Symbol':<8} | {'Status':<12} | {'Qty':>5} | {'Total Cost':>10} | {'Buy Price':>9} | {'Sell Price':>10} | {'Buy Date':>12} | {'Sell Date':>12} | {'Profit':>9} | {'Balance':>12}", "bright_white")
     print(hdr)
-    print(f"    {'-'*18} | {'-'*8} | {'-'*12} | {'-'*5} | {'-'*10} | {'-'*9} | {'-'*10} | {'-'*12} | {'-'*12} | {'-'*9}")
+    print(f"    {'-'*18} | {'-'*8} | {'-'*12} | {'-'*5} | {'-'*10} | {'-'*9} | {'-'*10} | {'-'*12} | {'-'*12} | {'-'*9} | {'-'*12}")
     for tid, t in state.trade_ledger.items():
         if t["status"] == "SOLD":
             status_color = "bright_green" if t.get("profit", 0) >= 0 else "bright_red"
@@ -297,7 +346,9 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
         total_cost = f"{t.get('total cost', 0):>10.4f}"
         buy_ts = str(t.get("buy_timestamp", "N/A"))
         sell_ts = str(t.get("sell_timestamp", "N/A"))
-        print(f"    {tid:<18} | {t['symbol']:<8} | {c(st, status_color)} | {str(qty):>5} | {c(total_cost, 'white')} | {c(f'{buy_p:>9.4f}', 'white')} | {c(sell_price, sp_color)} | {c(buy_ts, 'bright_white')} | {c(sell_ts, 'cyan')} | {c(p, p_color)}")
+        bal = t.get("balance after trade", "N/A")
+        bal_str = f"{bal:>12,.4f}" if isinstance(bal, (int, float)) else str(bal)
+        print(f"    {tid:<18} | {t['symbol']:<8} | {c(st, status_color)} | {str(qty):>5} | {c(total_cost, 'white')} | {c(f'{buy_p:>9.4f}', 'white')} | {c(sell_price, sp_color)} | {c(buy_ts, 'bright_white')} | {c(sell_ts, 'cyan')} | {c(p, p_color)} | {c(bal_str, 'bright_cyan')}")
 
     print(f"\n{box_sep}\n")
     print()

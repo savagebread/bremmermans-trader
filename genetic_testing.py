@@ -6,6 +6,7 @@ from pprint import pprint
 import pandas as pd
 from math import log, tanh
 import numpy as np
+import config
 import matplotlib.pyplot as plt
 
 def clamp(value, minimum, maximum):
@@ -49,7 +50,7 @@ def mutate(child):
                 mutant_value = random.uniform(GA_RANGES[item][0],GA_RANGES[item][1])
                 mutant_value = round(mutant_value,2)
 
-            print(f'Mutated {item} {child[item]} to {mutant_value}')
+            #print(f'Mutated {item} {child[item]} to {mutant_value}')
             child[item] = mutant_value
     child['id'] = random.randrange(999999999999999999,9999999999999999999)
     return child
@@ -93,9 +94,9 @@ def fitness_evaluation(trial_file,generation,symbol, max_population):
         # default to genesis
         generation_file = "populations/genesis.json"
     else:
-        generation_file = f"populations/generations/{symbol}/generation-{generation}.json"
+        generation_file = f"populations/generations/{config.timeframe_file_name}-{symbol}/generation-{generation}.json"
 
-    new_generation_file = f"populations/generations/{symbol}/generation-{generation+1}.json"
+    new_generation_file = f"populations/generations/{config.timeframe_file_name}-{symbol}/generation-{generation+1}.json"
     #print(f"Generation File: {generation_file}")
     #print(f"New Generation File: {new_generation_file}")
     df = pd.read_csv(trial_file)
@@ -150,9 +151,9 @@ def fitness_evaluation(trial_file,generation,symbol, max_population):
 
         num_children = (max_population - elite_count) // 2
         parent_pairs = select_parents(top_performer_genes, num_children)
-        print(parent_pairs)
+        #print(parent_pairs)
         children = []
-        print("Parents selected, breeding parents")
+        #print("Parents selected, breeding parents")
         for pa, pb in parent_pairs:
             c1, c2 = breed(pa, pb)
             children.extend([c1, c2])
@@ -172,11 +173,11 @@ def tournament_select(population, k=3):
     return max(candidates, key=lambda x: x[1])
 
 def select_parents(population, num_children):
-    print("Tournament time...")
+    #print("Tournament time...")
     """Return parent pairs for the next generation."""
     parents = []
-    print(f"POPULATION: {len(population)}")
-    print(f"NUMBER OF CHILDREN:{num_children}")
+    #print(f"POPULATION: {len(population)}")
+    #print(f"NUMBER OF CHILDREN:{num_children}")
     for _ in range(num_children):
         p1 = tournament_select(population)
         #print("P1 Tournament End")
@@ -206,7 +207,7 @@ def breed(parent_a, parent_b):
     child_b = dict(parent_b_items[:mid] + parent_a_items[mid:])
     child_a = mutate(child_a)
     child_b = mutate(child_b)
-    print(f'''Parent A: {parent_a}\n\n ====\nParent B: {parent_b}\n\n ====\nChild A: {child_a}\n\n ====\nChild B: {child_b}''')
+    #print(f'''Parent A: {parent_a}\n\n ====\nParent B: {parent_b}\n\n ====\nChild A: {child_a}\n\n ====\nChild B: {child_b}''')
     return child_a, child_b
 
 def population_genesis(max_pop):
@@ -242,7 +243,7 @@ def graph_fitness_performance_by_generation(symbol, trialdata):
                 scatter_y.append(entry['fitness_score'])
 
     # ONE grid definition for all three subplots
-    fig, axes = plt.subplots(3, 1, figsize=(14, 12), sharex=True)
+    fig, axes = plt.subplots(4, 1, figsize=(14, 12), sharex=True)
 
     # --- Subplot 1: Individual fitness scores (scatter) ---
     ax = axes[0]
@@ -277,15 +278,11 @@ def graph_fitness_performance_by_generation(symbol, trialdata):
         ax.legend()
         ax.grid(True, alpha=0.3)
 
-    fig.suptitle(symbol, fontsize=16)
-    fig.tight_layout()
-    plt.show()
-
     # --- Subplot 4: Diversity per generation ---
     ax = axes[3]
     if len(diversity):
-        ax.plot(generation_labels, diversity, marker='o', color='green',
-                 alpha=0.7, label='Profit Average')
+        ax.plot(generation_labels, diversity, marker='o', color='orange',
+                 alpha=0.7, label='Diversity')
         ax.set_title('Diversity per Generation')
         ax.set_xlabel('Generation')
         ax.set_ylabel('Diversity')
@@ -294,7 +291,9 @@ def graph_fitness_performance_by_generation(symbol, trialdata):
 
     fig.suptitle(symbol, fontsize=16)
     fig.tight_layout()
-    plt.show()
+    #plt.show()
+    safe_symbol = symbol.replace("/", "_")
+    plt.savefig(f'img/{safe_symbol}.png')
 
 def measure_diversity(population):
     """Average pairwise gene distance as fraction of range."""

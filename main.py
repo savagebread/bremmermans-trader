@@ -28,14 +28,14 @@ main_logger.addHandler(main_fh)
 
 def parse_args():
     """Parse CLI arguments: python main.py [SYMBOL]"""
-    symbol = sys.argv[1] if len(sys.argv) > 1 else config.stock_symbol
+    symbol = sys.argv[2] if len(sys.argv) > 2 else config.stock_symbol
+    action = sys.argv[1] if len(sys.argv) > 1 else "forward-test" #genetic_backtest #backtest #forward_test
     # Auto-detect: crypto symbols use "/" format (e.g., ETH/USD)
     if "/" in symbol:
         trade_type = "crypto"
     else:
         trade_type = "stocks"
-    print(symbol,trade_type)
-    return symbol, trade_type
+    return symbol, trade_type, action
 
 # Backtest logger → backtest.log (date range + symbol based)
 def get_backtest_logger(symbol):
@@ -60,18 +60,18 @@ def calculateVolume(frame, window=20):
     avg = frame.volume.rolling(window=window).mean()
     return frame.volume / avg
 
-def calculateMovingAverages(frame, window=5):
+def calculateMovingAverages(frame, window=5, ema_fast=10, ema_slow=200):
     sma = frame.close.rolling(window=window).mean()
     #print("SMA",sma)
     ema = frame.close.ewm(span=window).mean()
     cma = frame.close.expanding().mean()
-    ten_ema = frame.close.ewm(span=10).mean()
+    ten_ema = frame.close.ewm(span=ema_fast).mean()
     prev_ten_ema = ten_ema.shift(1)
     twenty_ema = frame.close.ewm(span=20).mean()
     prev_twenty_ema = twenty_ema.shift(1)
     fifty_ema = frame.close.ewm(span=50).mean()
     prev_fifty_ema = fifty_ema.shift(1)
-    two_hundred_ema = frame.close.ewm(span=200).mean()
+    two_hundred_ema = frame.close.ewm(span=ema_slow).mean()
     return sma, ema, cma, ten_ema, prev_ten_ema, twenty_ema, prev_twenty_ema, fifty_ema, prev_fifty_ema, two_hundred_ema
 
 def calculateRSI(frame, period=14):
@@ -130,7 +130,10 @@ def backtest(request_params, bars, symbol, thresholds, genetic_test_file, state)
     macd, macd_signal, macd_hist = calculateMACD(bars.df, periods["macd_fast"], periods["macd_slow"], periods["macd_signal"])
     bb_upper, bb_mid, bb_lower, bb_distance, bb_median_distance_from_upper, bb_median_distance_from_lower, bb_bandwidth, bb_bandwidth_max, bb_bandwidth_min, bb_bandwidth_avg, bb_sma_position = calculateBollingerBands(bars.df, period=periods["bb"])
     atr = calculateATR(bars.df, period=periods["atr"])
-    sma, ema, cma, ten_ema, ten_prev_ema, twenty_ema, prev_twenty_ema, fifty_ema, prev_fifty_ema, two_hundred_ema = calculateMovingAverages(bars.df, window=periods["sma"])
+    sma, ema, cma, ten_ema, ten_prev_ema, twenty_ema, prev_twenty_ema, fifty_ema, prev_fifty_ema, two_hundred_ema = calculateMovingAverages(bars.df, window=periods["sma"],
+    ema_fast=periods.get("ema_fast", 10),
+    ema_slow=periods.get("ema_slow", 200))
+
     # Print daily indicator values one-by-one for backtesting
 
 ## Lets try to vectorize this instead...
@@ -173,7 +176,10 @@ def backtest(request_params, bars, symbol, thresholds, genetic_test_file, state)
     df['ret_5d'] = (close - close.shift(5)) / close.shift(5) * 100
 
     trend_t = thresholds
-    ema_dev = df['ten_ema'].sub(df['two_hundred_ema']).abs() / df['two_hundred_ema'].abs() * 100
+    dev_smooth_window = periods.get("ema_dev_smooth", 10)
+    raw_ema_dev = df['ten_ema'].sub(df['two_hundred_ema']).abs() / df['two_hundred_ema'].abs() * 100
+    ema_dev = raw_ema_dev.rolling(window=dev_smooth_window).mean()
+    #ema_dev = df['ten_ema'].sub(df['two_hundred_ema']).abs() / df['two_hundred_ema'].abs() * 100
 
     conditions = [
         df['ret_1d'].abs() >= trend_t['ret_1d_strong'],
@@ -306,59 +312,80 @@ def backtest(request_params, bars, symbol, thresholds, genetic_test_file, state)
 
     #for ts in bars.df.index.get_level_values('timestamp').unique():
     #    print(f"bye {ts}")
-    in_position = False
+    #in_position = False
     log_lines = []  # batch logging
     #    log_lines.append(f"Beginning trading on the following specimen: {thresholds}")
-    for idx, row in df.iterrows():
-        #print(f"hi {ts}")
 
-        ts = idx
+
+    # check if there are any stop loss or take profits to fulfill
+
+    for row in df.itertuples():
+        #print(state.trade_ledger)
+        #print(f"hi {ts}")
+        #import pandas
+        #state_ledger_np = pandas.DataFrame(state.trade_ledger)
+        #print(state_ledger_np)
+        #print(row.id)
+        ts = row.Index
 
         date = ts.date()
-        action = row['action']
-        #log_lines.append("==============================")
-        #log_lines.append(f"\n{'='*50}")
-        #log_lines.append(f"Date: {date}")
-        #print(idx,row)
-        #log_lines.append(f"OHLC: O={row.open:.2f} H={row.high:.2f} L={row.low:.2f} C={row.close:.2f} | Vol={row.volume}")
-        #log_lines.append(f"TRADE SCORE: {row['trade_score']}")
-        #log_lines.append(f"TREND SCORE: {row['trend_score']}")
-        #log_lines.append(f"VOLUME SCORE: {row['volume_score']}")
-        #log_lines.append(f"VOLATILITY SCORE: {row['volatility_score']}")
-        #log_lines.append(f"SMA: {row['sma']:.4f} | EMA: {row['ema']:.4f} | CMA: {row['cma']:.4f} | 10 EMA: {row['ten_ema']:.4f} | 20 EMA: {row['twenty_ema']:.4f} | 50 EMA: {row['fifty_ema']:.4f} | 200 EMA: {row['two_hundred_ema']:.4f}")
-        #log_lines.append(f"BB:  U={row['bb_upper']:.4f} M={row['bb_middle']:.4f} L={row['bb_lower']:.4f}")
-        #log_lines.append(f"TREND MOVEMENT: {row['position']}")
-        #log_lines.append(f"RSI: {row['rsi']:.4f}")
-        #log_lines.append(f"MACD: {row['macd']:.4f} | Signal: {row['macd_signal']:.4f} | Hist: {row['macd_hist']:.4f}")
-        #log_lines.append(f"ATR: {row['atr']:.4f}")
-        #log_lines.append(f"VOLUME: {row['volume']:.4f}")
-        #log_lines.append(f"Action to Take: {action}")
-        #log_lines.append(f"Active Trades: {len(state.txid)}")
+        action = row.action
+        open = row.open
+        high = row.high
+        #print(date, row.action, open)
+        # SL/TP check — iterate active trades in-place, zero allocations
+        for tid in list(state.txid):
+            t = state.trade_ledger[tid]
+            if t["stop_loss"] >= open:
+                print(f'{date} stop loss: {tid}, value: {t["stop_loss"]}, open: {open}')
+                # Close the trade — removes from txid and ledger
+                state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, _ = \
+                    trade.backtest_trade(symbol, open, "STRONG SELL", date, tid, state)
+                state.txid.remove(tid)
+            elif t["take_profit"] <= open:
+                print(f'{date} take profit: {tid}, value: {t["take_profit"]}, open: {open}')
+                state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, _ = \
+                    trade.backtest_trade(symbol, open, "STRONG SELL", date, tid, state)
+                state.txid.remove(tid)
+            '''
+                            # gotta check s/l and t/p
+                    try:
+                        stop_loss = {tid: t["stop_loss"] for tid, t in state.trade_ledger.items() if t["stop_loss"] >= open}
+                        take_profit = {tid: t["take_profit"] for tid, t in state.trade_ledger.items() if t["take_profit"] <= open}
+                        #print(f'Stop Loss: {stop_loss}\nTake Profit: {take_profit}\n Open: {open}\n\n\n\n') #gotta get these variables
+                        for tid, sl_value in stop_loss.items():
+                            # compare the set stop loss to our current open, if stop loss is $80.50 and open is $80.00, it should trigger
+                            print(f'{date} stop loss: {tid}, value: {sl_value}, open: {open}')
+                            #state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = #trade.backtest_trade(symbol, open, "STRONG SELL", date, tid, state)
+                        for tid, tp_value in take_profit.items():
+                            # compare the set take profit to our current open, if take profit is $80.00 and open is $80.01, it should trigger
+                            print(f'{date} take profit: {tid}, value: {tp_value}, open: {open}')
+                            #action = "STRONG SELL"
+                            #state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = #trade.backtest_trade(symbol, open, "STRONG SELL", date, tid, state)
+                    except:
+                        pass
+
+            '''
 
 
 
 
-        if action == "STRONG BUY" and not in_position:
-
-            state.ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, row['open'], action, date, None, state)
+        if action == "STRONG BUY":
+            state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, date, None, state)
             if trade_id is not None:
                 #log_lines.append(f"BUY DETECTED FOR {state.txid}, {state.balance}")
                 state.txid.append(trade_id)
-            in_position = True
-        elif action == "STRONG SELL" and in_position and len(state.txid) > 0:
-            state.ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, row['open'], action, date, state.txid[0], state)
+            #in_position = True
+        elif action == "STRONG SELL" and len(state.txid) > 0:
+            state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, date, state.txid[0], state)
+            state.txid.pop(0)  # ← remove the closed trade from the FIFO queue
             #log_lines.append(f"SELL DETECTED FOR {state.txid}, {state.balance}")
-            in_position = False
-
-        # Write all logs at once
-        #test_logger.info('\n'.join(log_lines))
-            #log_lines.append(line)
-            #
+            #in_position = False
 
     if len(state.trade_ledger) > 0:
-        wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount = trade.get_trade_data(state.ledger, state.balance, state.profit, state.buys_ran, state.sells_ran)
+        wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount = trade.get_trade_data(state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran)
 
-        trade.record_trial_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state)
+        #trade.record_trial_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state)
 
         if genetic_test_file != "":
             trade.record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state, genetic_test_file)
@@ -366,12 +393,33 @@ def backtest(request_params, bars, symbol, thresholds, genetic_test_file, state)
             trade.print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, state)
 
     #test_logger.info(f'{thresholds['id']} complete?')
-
+    #log_lines.append("==============================")
+    #log_lines.append(f"\n{'='*50}")
+    #log_lines.append(f"Date: {date}")
+    #print(idx,row)
+    #log_lines.append(f"OHLC: O={row.open:.2f} H={row.high:.2f} L={row.low:.2f} C={row.close:.2f} | Vol={row.volume}")
+    #log_lines.append(f"TRADE SCORE: {row['trade_score']}")
+    #log_lines.append(f"TREND SCORE: {row['trend_score']}")
+    #log_lines.append(f"VOLUME SCORE: {row['volume_score']}")
+    #log_lines.append(f"VOLATILITY SCORE: {row['volatility_score']}")
+    #log_lines.append(f"SMA: {row['sma']:.4f} | EMA: {row['ema']:.4f} | CMA: {row['cma']:.4f} | 10 EMA: {row['ten_ema']:.4f} | 20 EMA: {row['twenty_ema']:.4f} | 50 EMA: {row['fifty_ema']:.4f} | 200 EMA: {row['two_hundred_ema']:.4f}")
+    #log_lines.append(f"BB:  U={row['bb_upper']:.4f} M={row['bb_middle']:.4f} L={row['bb_lower']:.4f}")
+    #log_lines.append(f"TREND MOVEMENT: {row['position']}")
+    #log_lines.append(f"RSI: {row['rsi']:.4f}")
+    #log_lines.append(f"MACD: {row['macd']:.4f} | Signal: {row['macd_signal']:.4f} | Hist: {row['macd_hist']:.4f}")
+    #log_lines.append(f"ATR: {row['atr']:.4f}")
+    #log_lines.append(f"VOLUME: {row['volume']:.4f}")
+    #log_lines.append(f"Action to Take: {action}")
+    #log_lines.append(f"Active Trades: {len(state.txid)}")
+    ## Write all logs at once
+    #test_logger.info('\n'.join(log_lines))
+        #log_lines.append(line)
+        #
 
 def stock_backtest(thresholds,genetic_test_file,symbol):
     #### SYMBOL ####
     dailyValues = {"time":[],}
-
+    print(config.timeframe)
     request_params = StockBarsRequest(
                             symbol_or_symbols=[symbol],
                             timeframe=config.timeframe,
@@ -621,26 +669,17 @@ def new_config():
     state.reset()
     return state
 
-def population_test(symbol, trade_type, generation, max_population):
-    #print("yo")
-    request_params,bars = "",""
-    if trade_type == "crypto":
-        request_params, bars = get_crypto_bars_once(symbol)
-    elif trade_type == "stocks":
-        request_params, bars = get_stock_bars_once(symbol)
-    else:
-        print("Choose a market.")
+def population_test(symbol, generation, max_population, request_params, bars):
+    print("yo")
 
-    if request_params == "" or bars == "":
-        print("Did not receive market data.")
     #print('got the data')
     safe_symbol = symbol.replace("/", "_")
 
-    generation_dir = f'populations/generations/{safe_symbol}'
+    generation_dir = f'populations/generations/{config.timeframe_file_name}-{safe_symbol}'
     if not os.path.isdir(generation_dir):
         os.makedirs(generation_dir)
 
-    trial_results_file = f'{generation_dir}/{config.period}-{safe_symbol}-specimen-trials-generation-{generation}.csv'
+    trial_results_file = f'{generation_dir}/{config.timeframe_file_name}-{safe_symbol}-specimen-trials-generation-{generation}.csv'
     generation_file = f'{generation_dir}/generation-{generation}.json'
 
     if generation == 0:
@@ -648,52 +687,146 @@ def population_test(symbol, trade_type, generation, max_population):
     #print(f"Using Generation File: {generation_file} and Trial File: {trial_results_file}\n")
     with open(generation_file) as population_data:
         population = json.load(population_data)
+        print(population[0])
         diversity = genetic_testing.measure_diversity(population)
-        print(f"Diversity: {diversity}")
+        #print(f"Diversity: {diversity}")
         # records specimen run based on genetic backtesting
         # if file doesn't exist lets go ahead and calculate, if not use existing data
         if not os.path.isfile(trial_results_file):
             with ThreadPoolExecutor(max_workers=config.MAX_THREADS) as executor:
+                #print("Shiii")
                 futures = []
                 for specimen in population:
+                    #print(specimen)
                     state_config = new_config()
                     futures.append(executor.submit(backtest, request_params, bars, symbol, specimen, trial_results_file, state_config))
-
+                #print("iiiihS")
                 # Wait for all to complete
                 for future in futures:
                     future.result()
-        else:
-            print(f"{trial_results_file} already exists")
 
     if os.path.isfile(trial_results_file):
-        #print("Running csv fitness sorting")
+        print("Running csv fitness sorting")
         trade.sort_csv_by_fitness(trial_results_file)
-        #print("Recording Fitness Score Averages")
+        print("Recording Fitness Score Averages")
         df = pd.read_csv(trial_results_file)
         average_profit = df["profit"].mean()
         fitness_average = df["fitness_score"].mean()
 
         fitness_average, top_performers = genetic_testing.fitness_evaluation(trial_results_file, generation, safe_symbol, max_population)
-        #print(f"Fitness evaluation complete: {fitness_average} {top_performers}")
+        print(f"Fitness evaluation complete: {fitness_average} {top_performers}")
         return fitness_average, top_performers, average_profit, diversity
 
     else:
         print(f"No trades recorded for {symbol} — skipping sort.")
 
+def get_safe_symbol(symbol):
+    return symbol.replace("/", "_")
+
+def test_top_dog(symbol,trade_type):
+    print(trade_type)
+    safe_symbol = get_safe_symbol(symbol)
+    with open(f'populations/generations/{config.timeframe_file_name}-{safe_symbol}/top_dog.json') as top_dog:
+        top_dog = json.load(top_dog)
+        print(top_dog)
+        if trade_type == "stocks":
+            stock_backtest(top_dog,"",symbol)
+        elif trade_type == "crypto":
+            crypto_backtest(top_dog,"",symbol)
+
+
+def get_top_dog(symbol):
+    safe_symbol = get_safe_symbol(symbol)
+    # Extract top contender chromosome from last generation's trial CSV
+    last_gen = config.max_generations - 1
+    first_trial_file = f'populations/generations/{config.timeframe_file_name}-{safe_symbol}/{config.timeframe_file_name}-{safe_symbol}-specimen-trials-generation-0.csv'
+    last_trial_file = f'populations/generations/{config.timeframe_file_name}-{safe_symbol}/{config.timeframe_file_name}-{safe_symbol}-specimen-trials-generation-{last_gen}.csv'
+
+    # get first top contenders results
+    if os.path.isfile(first_trial_file):
+        trial_df = pd.read_csv(first_trial_file).sort_values("fitness_score", ascending=False)
+        if len(trial_df) > 0:
+            top_row = trial_df.iloc[0]
+            top_chromosome = {}
+            for gene, (low, high) in genetic_testing.GA_RANGES.items():
+                val = top_row.get(gene)
+                if val is not None:
+                    if isinstance(low, int):
+                        top_chromosome[gene] = int(val)
+                    else:
+                        top_chromosome[gene] = round(float(val), 2)
+            with open(f"populations/generations/{config.timeframe_file_name}-{safe_symbol}/gen_0_top_contender.json", "w") as f:
+                json.dump(top_chromosome, f, indent=4)
+            print(f"Top contender saved (fitness: {trial_df.iloc[0]['fitness_score']:.2f})")
+
+
+    # get top results
+    if os.path.isfile(last_trial_file):
+        trial_df = pd.read_csv(last_trial_file).sort_values("fitness_score", ascending=False)
+        if len(trial_df) > 0:
+            top_row = trial_df.iloc[0]
+            top_chromosome = {}
+            for gene, (low, high) in genetic_testing.GA_RANGES.items():
+                val = top_row.get(gene)
+                if val is not None:
+                    if isinstance(low, int):
+                        top_chromosome[gene] = int(val)
+                    else:
+                        top_chromosome[gene] = round(float(val), 2)
+            with open(f"populations/generations/{config.timeframe_file_name}-{safe_symbol}/top_dog.json", "w") as f:
+                json.dump(top_chromosome, f, indent=4)
+            print(f"Top contender saved (fitness: {trial_df.iloc[0]['fitness_score']:.2f})")
+
+def get_generation_length(symbol):
+    gen = 0
+    trial_file = f'populations/generations/{config.timeframe_file_name}-{symbol}/{config.timeframe_file_name}-{symbol}-specimen-trials-generation'
+    for generation in range(config.max_generations):
+        if os.path.isfile(f'{trial_file}-{generation}.csv'):
+            gen += 1
+    return gen
 
 def main():
     trials = []
-    if not os.path.exists('populations/genesis.json'):
-        genetic_testing.population_genesis(config.max_population)
 
-    symbol, trade_type = parse_args()
+    symbol, trade_type, action = parse_args()
     config.stock_symbol = symbol
     # loop over generational population test
-    for generation in range(config.max_generations):
-        #print(generation)
-        #print(f'Starting Generation: {generation}')
-        fitness_average, top_performers, average_profit, diversity = population_test(symbol, trade_type, generation, config.max_population)
-        trials.append({"fitness_average":fitness_average, "top_performers":top_performers, "profit_average": average_profit, "diversity":diversity})
+    safe_symbol = get_safe_symbol(symbol)
+    beginning_generation = get_generation_length(safe_symbol)
+
+    if action == "genetic-test":
+        if not os.path.exists('populations/genesis.json'):
+            genetic_testing.population_genesis(config.max_population)
+
+        print(trade_type)
+        request_params,bars = "",""
+        if trade_type == "crypto":
+            print("getting crypto")
+            request_params, bars = get_crypto_bars_once(symbol)
+        elif trade_type == "stocks":
+            print("getting sotkcs")
+            request_params, bars = get_stock_bars_once(symbol)
+        else:
+            print("Choose a market.")
+
+        if request_params == "" or bars == "":
+            print("Did not receive market data.")
+
+        print(f"Generation length: {beginning_generation}")
+
+        for generation in range(beginning_generation, config.max_generations):
+            print(generation)
+            print(f'Starting Generation: {generation}')
+            print(f"Symbol: {symbol}")
+            fitness_average, top_performers, average_profit, diversity = population_test(symbol, generation, config.max_population, request_params, bars)
+            trials.append({"fitness_average":fitness_average, "top_performers":top_performers, "profit_average": average_profit, "diversity":diversity})
+        genetic_testing.graph_fitness_performance_by_generation(safe_symbol, trials)
+        get_top_dog(symbol)
+
+    elif action == "forward-test":
+        if not os.path.isfile(f'populations/generations/{config.timeframe_file_name}-{safe_symbol}/top_dog.json'):
+            get_top_dog(symbol)
+        test_top_dog(symbol,trade_type)
 
         #print(f'Generation {generation} complete, beginning generation {generation+1}')
 
@@ -701,8 +834,6 @@ def main():
     # allow fitness score to dictate breeding chance
     # pair breeding to create 2 offspring, doubling viable population
     # fill rest of max population with random genetics for diversity
-
-    genetic_testing.graph_fitness_performance_by_generation(symbol, trials)
 
     #genetic_testing.fitness_evaluation()
 

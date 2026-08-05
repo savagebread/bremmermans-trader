@@ -13,11 +13,32 @@ crypto_symbol = "ETH/USD"
 
 # Date Range
 start_year, start_month, start_day = 2026, 1, 1
-end_year, end_month, end_day = 2026, 6,7
-balance = 1000000
+end_year, end_month, end_day = 2026, 4, 1
+
+# Trade Settings
+risk_per_trade_pct = 0.20        # Risk 20% of balance per trade
+shares_purchase_qty = 100
+max_active_trades = 10
+balance = 2000
+slippage_pct = 0.003  # 0.3% slippage (1 tick for most stocks)
+take_profit = 0.02
+stop_loss = 0.01
+
+
+# Timeframes
+month = TimeFrame.Month
+week = TimeFrame.Week
+day = TimeFrame.Day
+hour = TimeFrame.Hour
+minute = TimeFrame.Minute
+minute_15 = TimeFrame(15, TimeFrameUnit.Minute)
+minute_30 = TimeFrame(30, TimeFrameUnit.Minute)
+timeframe = minute_15
+period = '1 Minute'
+timeframe_file_name = "1m"
 
 MAX_THREADS=200
-max_generations = 30
+max_generations = 75
 max_population = 200
 
 
@@ -47,53 +68,62 @@ class TradingState:
             setattr(self, attr, getattr(module, attr))
 
 
-# Timeframes
-month = TimeFrame.Month
-week = TimeFrame.Week
-day = TimeFrame.Day
-hour = TimeFrame.Hour
-minute = TimeFrame.Minute
-minute_15 = TimeFrame(15, TimeFrameUnit.Minute)
-minute_30 = TimeFrame(30, TimeFrameUnit.Minute)
-timeframe = minute_15
-period = '15m'
+
+if timeframe == month:
+    period = "1 Month"
+    timeframe_file_name = "1M"
+elif timeframe == week:
+    period = "1 Week"
+    timeframe_file_name = "1w"
+elif timeframe == day:
+    period = "1 Day"
+    timeframe_file_name = "1d"
+elif timeframe == hour:
+    period = "1 Hour"
+    timeframe_file_name = "1h"
+elif timeframe == minute_15:
+    period = "15 Minutes"
+    timeframe_file_name = "15m"
+elif timeframe == minute_30:
+   period = "30 Minutes"
+   timeframe_file_name = "30m"
+elif timeframe == minute:
+   period = "1 Minute"
+   timeframe_file_name = "1m"
 
 period_map = {
-    '1d': {
-        "sma": 20,
+    '1 Day': {
+        "sma": 20, "ema_fast": 10, "ema_slow": 100, "ema_dev_smooth": 2,
         "rsi": 14,
         "macd_fast": 12, "macd_slow": 26, "macd_signal": 9,
         "atr": 14, "bb": 20, "volume": 20
     },
-    '1h': {
-        "sma": 10,
+    '1 Hour': {
+        "sma": 10, "ema_fast": 12, "ema_slow": 120, "ema_dev_smooth": 3,
         "rsi": 14,
         "macd_fast": 12, "macd_slow": 26, "macd_signal": 9,
         "atr": 14, "bb": 20, "volume": 20
     },
-    '30m': {
-        "sma": 15,
+    '30 Minutes': {
+        "sma": 15, "ema_fast": 15, "ema_slow": 150, "ema_dev_smooth": 3,
         "rsi": 14,
         "macd_fast": 12, "macd_slow": 26, "macd_signal": 9,
         "atr": 14, "bb": 20, "volume": 20
     },
-    '15m': {
-        "sma": 20,
+    '15 Minutes': {
+        "sma": 20, "ema_fast": 15, "ema_slow": 150, "ema_dev_smooth": 5,
         "rsi": 14,
         "macd_fast": 12, "macd_slow": 26, "macd_signal": 9,
         "atr": 14, "bb": 20, "volume": 20
     },
-    '1m': {
-        "sma": 20,
+    '1 Minute': {
+        "sma": 20, "ema_fast": 10, "ema_slow": 100, "ema_dev_smooth": 10,
         "rsi": 14,
         "macd_fast": 12, "macd_slow": 26, "macd_signal": 9,
         "atr": 14, "bb": 20, "volume": 20
     },
 }
 
-# Trade Settings
-shares_purchase_qty = 50
-max_active_trades = 10
 
 # Thresholds
 ret_1d_strong = 2.0
