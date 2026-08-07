@@ -11,11 +11,15 @@ trade_for = "stocks"
 stock_symbol = "XOM"
 crypto_symbol = "ETH/USD"
 
+sell_triggers = ["SELL", "STRONG SELL"]
+buy_triggers = ["BUY", "STRONG BUY"]
+
 # Date Range
 start_year, start_month, start_day = 2022, 4,1
-end_year, end_month, end_day = 2022, 8, 2
+end_year, end_month, end_day = 2022, 8, 1
 
 # Trade Settings
+profit_scale = 1000
 risk_per_trade_pct = 0.20        # Risk 20% of balance per trade
 shares_purchase_qty = 100
 max_active_trades = 10
@@ -33,7 +37,7 @@ hour = TimeFrame.Hour
 minute = TimeFrame.Minute
 minute_15 = TimeFrame(15, TimeFrameUnit.Minute)
 minute_30 = TimeFrame(30, TimeFrameUnit.Minute)
-timeframe = minute
+timeframe = minute_15
 period = '1 Minute'
 timeframe_file_name = "15m"
 

@@ -56,7 +56,7 @@ def mutate(child):
     return child
 
 def compute_fitness(win_count,loss_count,total_win_amount,total_loss_amount,total_trades,profit, win_rate):
-    profit_scale = 1000
+    profit_scale = config.profit_scale
     gross_wins = total_win_amount
     gross_losses = abs(total_loss_amount)
 

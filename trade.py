@@ -457,7 +457,7 @@ def execute_trades(df,symbol,state,evaluation_type):
                         state.txid.remove(tid)
 
         #print(action)
-        if action == "STRONG BUY":
+        if action == "STRONG BUY" or action == "BUY":
             if evaluation_type == "backtest":
                 state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, date, None, state)
                 if trade_id is not None:
@@ -467,7 +467,7 @@ def execute_trades(df,symbol,state,evaluation_type):
                 print(f"Buy Signal {open}")
                 trade.paper_trade(symbol,"BUY",close)
             #in_position = True
-        elif action == "STRONG SELL" and len(state.txid) > 0:
+        elif (action == "STRONG SELL" or action == "SELL") and len(state.txid) > 0:
             if evaluation_type == "backtest":
                 state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, date, state.txid[0], state)
             elif evaluation_type == "paper_trade":
