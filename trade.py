@@ -128,7 +128,7 @@ def get_active_orders(client,symbol):
 
 def paper_trade(symbol, trade_action, price):
     max_shares = int(2000 / price)
-    target_position_value = 2000 * config.risk_per_trade_pct
+    target_position_value = config.balance * config.risk_per_trade_pct
     shares = min(max_shares, (target_position_value / price))
     effective_buy_price = price * (1 + config.slippage_pct)
     total_cost = effective_buy_price * shares
@@ -161,7 +161,7 @@ def paper_trade(symbol, trade_action, price):
                         limit_price = price,
                         time_in_force=TimeInForce.DAY,
                         take_profit=TakeProfitRequest(limit_price=take_profit),
-                        stop_lost=StopLossRequest(stop_price=stop_loss)
+                        stop_loss=StopLossRequest(stop_price=stop_loss)
                         )
 
     # Market order
