@@ -1,16 +1,20 @@
-from alpaca.data.requests import CryptoBarsRequest
 from alpaca.data.timeframe import TimeFrame
-from alpaca.data import CryptoHistoricalDataClient, StockBarsRequest, StockHistoricalDataClient, OptionHistoricalDataClient
-from datetime import datetime
+from alpaca.data import CryptoHistoricalDataClient, StockBarsRequest, StockHistoricalDataClient, OptionHistoricalDataClient, CryptoBarsRequest
+from alpaca.data.live import CryptoDataStream, StockDataStream
+from datetime import datetime, timedelta, timezone
+from alpaca.trading.client import TradingClient
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import trade
+import paper_trade
 import config
 import logging
 import genetic_testing
 import os
+from zoneinfo import ZoneInfo
 import json
+import calculations
 from concurrent.futures import ThreadPoolExecutor
 import sys
 LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -25,6 +29,7 @@ main_logger.addHandler(main_fh)
 
 # Single trading state instance shared across modules
 #state = config.TradingState()
+thresholds = {}
 
 def parse_args():
     """Parse CLI arguments: python main.py [SYMBOL]"""
@@ -55,400 +60,6 @@ def get_backtest_logger(symbol):
 crypto_client = CryptoHistoricalDataClient()
 stock_client = StockHistoricalDataClient(config.api_key, config.secret_key)
 option_client = OptionHistoricalDataClient(config.api_key, config.secret_key)
-
-def calculateVolume(frame, window=20):
-    avg = frame.volume.rolling(window=window).mean()
-    return frame.volume / avg
-
-def calculateMovingAverages(frame, window=5, ema_fast=10, ema_slow=200):
-    sma = frame.close.rolling(window=window).mean()
-    #print("SMA",sma)
-    ema = frame.close.ewm(span=window).mean()
-    cma = frame.close.expanding().mean()
-    ten_ema = frame.close.ewm(span=ema_fast).mean()
-    prev_ten_ema = ten_ema.shift(1)
-    twenty_ema = frame.close.ewm(span=20).mean()
-    prev_twenty_ema = twenty_ema.shift(1)
-    fifty_ema = frame.close.ewm(span=50).mean()
-    prev_fifty_ema = fifty_ema.shift(1)
-    two_hundred_ema = frame.close.ewm(span=ema_slow).mean()
-    return sma, ema, cma, ten_ema, prev_ten_ema, twenty_ema, prev_twenty_ema, fifty_ema, prev_fifty_ema, two_hundred_ema
-
-def calculateRSI(frame, period=14):
-    delta = frame.close.diff()
-    gain = delta.where(delta > 0, 0)
-    loss = (-delta).where(delta < 0, 0)
-    avg_gain = gain.rolling(window=period).mean()
-    avg_loss = loss.rolling(window=period).mean()
-    rs = avg_gain / avg_loss
-    rsi = 100 - (100 / (1 + rs))
-    return rsi
-
-def calculateMACD(frame, fast=12, slow=26, signal=9):
-    ema_fast = frame.close.ewm(span=fast).mean()
-    ema_slow = frame.close.ewm(span=slow).mean()
-    macd = ema_fast - ema_slow
-    signal_line = macd.ewm(span=signal).mean()
-    histogram = macd - signal_line
-    #print(type(macd),type(signal_line),type(histogram))
-    return macd, signal_line, histogram
-
-def calculateBollingerBands(frame, period=20, num_std=2):
-    sma = frame.close.rolling(window=period).mean()
-    std = frame.close.rolling(window=period).std()
-    upper = sma + (std * num_std)
-    lower = sma - (std * num_std)
-    distance = (upper - lower) # distance between the high and lows of bollinger
-    median_distance_from_upper = (upper - frame.close)
-    median_distance_from_lower = (frame.close - lower)
-    bandwidth = (distance / sma) * 100
-    bandwidth_max = bandwidth.max()
-    bandwidth_min = bandwidth.min()
-    bandwidth_avg = bandwidth.mean()
-    sma_position = ((frame.close - lower)/(upper - lower) * 100) # percentage based on if closer to high or low band
-    return upper, sma, lower, distance, median_distance_from_upper, median_distance_from_lower, bandwidth, bandwidth_max, bandwidth_min, bandwidth_avg, sma_position
-
-# Average True Range
-def calculateATR(frame, period=14):
-    high_low = frame.high - frame.low
-    high_close = (frame.high - frame.close.shift()).abs()
-    low_close = (frame.low - frame.close.shift()).abs()
-    tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
-    atr = tr.rolling(window=period).mean()
-    return (atr / frame.close) * 100
-
-def backtest(request_params, bars, symbol, thresholds, genetic_test_file, state):
-    if thresholds == "":
-        thresholds = config.indicator_thresholds
-    #test_logger = get_backtest_logger(symbol)
-
-    tf_str = str(request_params.timeframe)  # e.g., '1 Day'
-
-    periods = config.period_map.get(tf_str, config.period_map[config.period])
-    volume = calculateVolume(bars.df, window=periods["volume"])
-    rsi = calculateRSI(bars.df, period=periods["rsi"])
-    macd, macd_signal, macd_hist = calculateMACD(bars.df, periods["macd_fast"], periods["macd_slow"], periods["macd_signal"])
-    bb_upper, bb_mid, bb_lower, bb_distance, bb_median_distance_from_upper, bb_median_distance_from_lower, bb_bandwidth, bb_bandwidth_max, bb_bandwidth_min, bb_bandwidth_avg, bb_sma_position = calculateBollingerBands(bars.df, period=periods["bb"])
-    atr = calculateATR(bars.df, period=periods["atr"])
-    sma, ema, cma, ten_ema, ten_prev_ema, twenty_ema, prev_twenty_ema, fifty_ema, prev_fifty_ema, two_hundred_ema = calculateMovingAverages(bars.df, window=periods["sma"],
-    ema_fast=periods.get("ema_fast", 10),
-    ema_slow=periods.get("ema_slow", 200))
-
-    # Print daily indicator values one-by-one for backtesting
-
-## Lets try to vectorize this instead...
-# Before the loop - extract all indicators into a DataFrame once
-    timestamps = bars.df.index.get_level_values('timestamp').unique()
-    df = pd.DataFrame(index=timestamps)
-    df['id'] = thresholds['id']
-    df['open'] = bars.df.xs(symbol, level='symbol')['open']
-    df['close'] = bars.df.xs(symbol, level='symbol')['close']
-    df['high'] = bars.df.xs(symbol, level='symbol')['high']
-    df['low'] = bars.df.xs(symbol, level='symbol')['low']
-    df['rsi'] = rsi[symbol]
-    df['macd'] = macd[symbol]
-    df['macd_signal'] = macd_signal[symbol]
-    df['macd_hist'] = macd_hist[symbol]
-    df['macd_prev'] = macd[symbol].shift(1)        # replaces lines 141-146
-    df['macd_sig_prev'] = macd_signal[symbol].shift(1)
-    df['macd_hist_prev'] = macd_hist[symbol].shift(1)
-    df['bb_upper'] = bb_upper[symbol]
-    df['bb_middle'] = bb_mid[symbol]
-    df['bb_lower'] = bb_lower[symbol]
-    df['bb_sma_pos'] = bb_sma_position[symbol]
-    df['bb_bandwidth'] = bb_bandwidth[symbol]
-    df['bb_bandwidth_avg'] = bb_bandwidth_avg
-    df['atr'] = atr[symbol]
-    df['volume'] = volume[symbol]
-    df['ema'] = ema[symbol]
-    df['cma'] = cma[symbol]
-    df['ten_ema'] = ten_ema[symbol]
-    df['twenty_ema'] = twenty_ema[symbol]
-    df['fifty_ema'] = fifty_ema[symbol]
-    df['two_hundred_ema'] = two_hundred_ema[symbol]
-    df['sma'] = sma[symbol]
-
-    # Returns - already vectorized with shift
-    close = df['close']
-
-    df['ret_1d'] = (close - close.shift(1)) / close.shift(1) * 100
-    df['ret_3d'] = (close - close.shift(3)) / close.shift(3) * 100
-    df['ret_5d'] = (close - close.shift(5)) / close.shift(5) * 100
-
-    trend_t = thresholds
-    dev_smooth_window = periods.get("ema_dev_smooth", 10)
-    raw_ema_dev = df['ten_ema'].sub(df['two_hundred_ema']).abs() / df['two_hundred_ema'].abs() * 100
-    ema_dev = raw_ema_dev.rolling(window=dev_smooth_window).mean()
-    #ema_dev = df['ten_ema'].sub(df['two_hundred_ema']).abs() / df['two_hundred_ema'].abs() * 100
-
-    conditions = [
-        df['ret_1d'].abs() >= trend_t['ret_1d_strong'],
-        df['ret_3d'].abs() >= trend_t['ret_3d_strong'],
-        df['ret_3d'].abs() >= trend_t['ret_3d_mild'],
-        df['ret_5d'].abs() >= trend_t['ret_5d_mild'],
-        df['ten_ema'] > df['twenty_ema'],
-        df['ten_ema'] < df['twenty_ema'],
-        ema_dev < trend_t['ema_deviation'],
-    ]
-    choices = [
-        np.where(df['ret_1d'] > 0, 'STRONG UPTREND', 'STRONG DOWNTREND'),
-        np.where(df['ret_3d'] > 0, 'STRONG UPTREND', 'STRONG DOWNTREND'),
-        np.where(df['ret_3d'] > 0, 'UPTREND', 'DOWNTREND'),
-        np.where(df['ret_5d'] > 0, 'UPTREND', 'DOWNTREND'),
-        'UPTREND',
-        'DOWNTREND',
-        'RANGING',
-    ]
-    # np.select picks first matching condition; need direction for STRONG cases
-    positions = pd.Series('RANGING', index=df.index)
-    positions[df['ret_1d'].abs() >= trend_t['ret_1d_strong']] = np.where(df['ret_1d'] > 0, 'STRONG UPTREND', 'STRONG DOWNTREND')
-    positions[(df['ret_1d'].abs() < trend_t['ret_1d_strong']) & (df['ret_3d'].abs() >= trend_t['ret_3d_strong'])] = np.where(df['ret_3d'] > 0, 'STRONG UPTREND', 'STRONG DOWNTREND')
-    positions[(df['ret_3d'].abs() < trend_t['ret_3d_strong']) & (df['ret_3d'].abs() >= trend_t['ret_3d_mild'])] = np.where(df['ret_3d'] > 0, 'UPTREND', 'DOWNTREND')
-    positions[(df['ret_5d'].abs() < trend_t['ret_5d_mild']) & (df['ret_5d'].abs() >= trend_t['ret_5d_mild'])] = np.where(df['ret_5d'] > 0, 'UPTREND', 'DOWNTREND')
-    positions[(df['ten_ema'] > df['twenty_ema']) & ~(df['ret_1d'].abs() >= trend_t['ret_1d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_mild']) & ~(df['ret_5d'].abs() >= trend_t['ret_5d_mild'])] = 'UPTREND'
-    positions[(df['ten_ema'] < df['twenty_ema']) & ~(df['ret_1d'].abs() >= trend_t['ret_1d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_mild']) & ~(df['ret_5d'].abs() >= trend_t['ret_5d_mild'])] = 'DOWNTREND'
-    positions[ema_dev < trend_t['ema_deviation']] = 'RANGING'
-    df['position'] = positions
-
-    # Vectorized RSI Scoring
-    rsi_t = thresholds
-    rsi_trend_score = pd.Series(0.0, index=df.index)
-
-    mask_uptrend = df['position'].isin(('STRONG UPTREND', 'UPTREND'))
-    rsi_trend_score[mask_uptrend] += np.select([
-        df.loc[mask_uptrend, 'rsi'] > rsi_t['rsi_ob_uptrend'],
-        df.loc[mask_uptrend, 'rsi'] > rsi_t['rsi_bull_uptrend'],
-        df.loc[mask_uptrend, 'rsi'] > rsi_t['rsi_osc_uptrend'],
-    ], [-2, -1, 0], default=np.where(
-        df.loc[mask_uptrend, 'rsi'] > rsi_t['rsi_os_uptrend'], 2, 2
-    ))
-
-    mask_downtrend = df['position'].isin(('STRONG DOWNTREND', 'DOWNTREND'))
-    rsi_trend_score[mask_downtrend] += np.select([
-        df.loc[mask_downtrend, 'rsi'] > rsi_t['rsi_ob_downtrend'],
-        df.loc[mask_downtrend, 'rsi'] > rsi_t['rsi_bear_downtrend'],
-        df.loc[mask_downtrend, 'rsi'] > rsi_t['rsi_osc_downtrend'],
-    ], [-2, -1, 0], default=np.where(
-        df.loc[mask_downtrend, 'rsi'] > rsi_t['rsi_os_downtrend'], 2, 2
-    ))
-
-    mask_range = df['position'] == 'RANGING'
-    rsi_trend_score[mask_range] += np.select([
-        df.loc[mask_range, 'rsi'] > rsi_t['rsi_ob_range'],
-        df.loc[mask_range, 'rsi'] > rsi_t['rsi_bull_range'],
-        df.loc[mask_range, 'rsi'] > rsi_t['rsi_osc_range'],
-    ], [-2, -1, 0], default=np.where(
-        df.loc[mask_range, 'rsi'] > rsi_t['rsi_os_range'], 2, 2
-    ))
-    df['trend_score'] = rsi_trend_score
-
-    # Vectorized BB Volume ATR MACD
-    bb_t = thresholds
-    vol_t = thresholds
-    atr_t = thresholds
-
-    volatility_score = pd.Series(0.0, index=df.index)
-
-    # BB upper touch
-    volatility_score += np.select([
-        df['bb_sma_pos'] >= bb_t['bb_touch_upper'],
-        df['bb_sma_pos'] >= bb_t['bb_approach_upper']
-    ], [1, 0.5], default=0)
-
-    # BB lower touch
-    volatility_score += np.select([
-        df['bb_sma_pos'] <= bb_t['bb_touch_lower'],
-        df['bb_sma_pos'] <= bb_t['bb_approach_lower']
-    ], [1, 0.5], default=0)
-
-    # BB outside band
-    volatility_score += np.where((df['sma'] > df['bb_upper']) | (df['bb_sma_pos'] > 100), 2, 0)
-    volatility_score -= np.where((df['sma'] < df['bb_lower']) | (df['bb_sma_pos'] < 0), 2, 0)
-
-    # BB bandwidth
-    bw_dev = (df['bb_bandwidth'] - df['bb_bandwidth_avg']) / df['bb_bandwidth_avg'] * 100
-    volatility_score += np.where(bw_dev < bb_t['bb_bw_squeeze'], -1, 0)
-    volatility_score += np.where(bw_dev > bb_t['bb_bw_surge'], 1, 0)
-    volatility_score += np.where((bw_dev >= bb_t['bb_bw_squeeze']) & (bw_dev <= bb_t['bb_bw_surge']) & (bw_dev < 0), -1, 0)
-    volatility_score += np.where((bw_dev >= bb_t['bb_bw_squeeze']) & (bw_dev <= bb_t['bb_bw_surge']) & (bw_dev > 0), 1, 0)
-
-    # ATR
-    volatility_score += np.where(df['atr'] > atr_t['atr_high'], 1, 0)
-    volatility_score += np.where(df['atr'] < atr_t['atr_low'], -1, 0)
-
-    # MACD crosses
-    volatility_score += np.where((df['macd_signal'] <= df['macd']) & (df['macd_sig_prev'] >= df['macd_prev']), 1, 0)
-    volatility_score += np.where((df['macd_signal'] >= df['macd']) & (df['macd_sig_prev'] <= df['macd_prev']), -1, 0)
-    volatility_score += np.where((df['macd'] > 0) & (df['macd_prev'] < 0), 1, 0)
-    volatility_score += np.where((df['macd'] < 0) & (df['macd_prev'] > 0), -1, 0)
-
-    df['volatility_score'] = volatility_score
-
-    # Volume score
-    vol_score_final = np.where(df['volume'] >= vol_t['vol_high'], 1,
-                        np.where(df['volume'] < vol_t['vol_neutral'], -1, 0))
-    df['volume_score'] = vol_score_final
-
-    # Trend score from position
-    trend_score = np.select([
-        df['position'] == 'STRONG UPTREND',
-        df['position'] == 'UPTREND',
-        df['position'] == 'RANGING',
-        df['position'] == 'DOWNTREND',
-        df['position'] == 'STRONG DOWNTREND',
-    ], [2, 1, 0, -1, -2], default=0).astype(float)
-
-    # Trade score
-    df['trade_score'] = trend_score + rsi_trend_score + (df['volatility_score'] * 0.5) + df['volume_score']
-
-    # Final action
-    score_t = thresholds
-    df['action'] = np.select([
-        df['trade_score'] >= score_t['strong_buy'],
-        df['trade_score'] >= score_t['buy'],
-        df['trade_score'] <= score_t['strong_sell'],
-        df['trade_score'] <= score_t['sell'],
-    ], ['STRONG BUY', 'BUY', 'STRONG SELL', 'SELL'], default='HOLD')
-
-    #for ts in bars.df.index.get_level_values('timestamp').unique():
-    #    print(f"bye {ts}")
-    #in_position = False
-    log_lines = []  # batch logging
-    #    log_lines.append(f"Beginning trading on the following specimen: {thresholds}")
-
-
-    # check if there are any stop loss or take profits to fulfill
-
-    for row in df.itertuples():
-        #print(state.trade_ledger)
-        #print(f"hi {ts}")
-        #import pandas
-        #state_ledger_np = pandas.DataFrame(state.trade_ledger)
-        #print(state_ledger_np)
-        #print(row.id)
-        ts = row.Index
-
-        date = ts.date()
-        action = row.action
-        open = row.open
-        high = row.high
-        #print(date, row.action, open)
-        # SL/TP check — iterate active trades in-place, zero allocations
-        for tid in list(state.txid):
-            t = state.trade_ledger[tid]
-            if t["stop_loss"] >= open:
-                print(f'{date} stop loss: {tid}, value: {t["stop_loss"]}, open: {open}')
-                # Close the trade — removes from txid and ledger
-                state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, _ = \
-                    trade.backtest_trade(symbol, open, "STRONG SELL", date, tid, state)
-                state.txid.remove(tid)
-            elif t["take_profit"] <= open:
-                print(f'{date} take profit: {tid}, value: {t["take_profit"]}, open: {open}')
-                state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, _ = \
-                    trade.backtest_trade(symbol, open, "STRONG SELL", date, tid, state)
-                state.txid.remove(tid)
-            '''
-                            # gotta check s/l and t/p
-                    try:
-                        stop_loss = {tid: t["stop_loss"] for tid, t in state.trade_ledger.items() if t["stop_loss"] >= open}
-                        take_profit = {tid: t["take_profit"] for tid, t in state.trade_ledger.items() if t["take_profit"] <= open}
-                        #print(f'Stop Loss: {stop_loss}\nTake Profit: {take_profit}\n Open: {open}\n\n\n\n') #gotta get these variables
-                        for tid, sl_value in stop_loss.items():
-                            # compare the set stop loss to our current open, if stop loss is $80.50 and open is $80.00, it should trigger
-                            print(f'{date} stop loss: {tid}, value: {sl_value}, open: {open}')
-                            #state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = #trade.backtest_trade(symbol, open, "STRONG SELL", date, tid, state)
-                        for tid, tp_value in take_profit.items():
-                            # compare the set take profit to our current open, if take profit is $80.00 and open is $80.01, it should trigger
-                            print(f'{date} take profit: {tid}, value: {tp_value}, open: {open}')
-                            #action = "STRONG SELL"
-                            #state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = #trade.backtest_trade(symbol, open, "STRONG SELL", date, tid, state)
-                    except:
-                        pass
-
-            '''
-
-
-
-
-        if action == "STRONG BUY":
-            state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, date, None, state)
-            if trade_id is not None:
-                #log_lines.append(f"BUY DETECTED FOR {state.txid}, {state.balance}")
-                state.txid.append(trade_id)
-            #in_position = True
-        elif action == "STRONG SELL" and len(state.txid) > 0:
-            state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, date, state.txid[0], state)
-            state.txid.pop(0)  # ← remove the closed trade from the FIFO queue
-            #log_lines.append(f"SELL DETECTED FOR {state.txid}, {state.balance}")
-            #in_position = False
-
-    if len(state.trade_ledger) > 0:
-        wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount = trade.get_trade_data(state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran)
-
-        #trade.record_trial_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state)
-
-        if genetic_test_file != "":
-            trade.record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state, genetic_test_file)
-        else:
-            trade.print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, state)
-
-    #test_logger.info(f'{thresholds['id']} complete?')
-    #log_lines.append("==============================")
-    #log_lines.append(f"\n{'='*50}")
-    #log_lines.append(f"Date: {date}")
-    #print(idx,row)
-    #log_lines.append(f"OHLC: O={row.open:.2f} H={row.high:.2f} L={row.low:.2f} C={row.close:.2f} | Vol={row.volume}")
-    #log_lines.append(f"TRADE SCORE: {row['trade_score']}")
-    #log_lines.append(f"TREND SCORE: {row['trend_score']}")
-    #log_lines.append(f"VOLUME SCORE: {row['volume_score']}")
-    #log_lines.append(f"VOLATILITY SCORE: {row['volatility_score']}")
-    #log_lines.append(f"SMA: {row['sma']:.4f} | EMA: {row['ema']:.4f} | CMA: {row['cma']:.4f} | 10 EMA: {row['ten_ema']:.4f} | 20 EMA: {row['twenty_ema']:.4f} | 50 EMA: {row['fifty_ema']:.4f} | 200 EMA: {row['two_hundred_ema']:.4f}")
-    #log_lines.append(f"BB:  U={row['bb_upper']:.4f} M={row['bb_middle']:.4f} L={row['bb_lower']:.4f}")
-    #log_lines.append(f"TREND MOVEMENT: {row['position']}")
-    #log_lines.append(f"RSI: {row['rsi']:.4f}")
-    #log_lines.append(f"MACD: {row['macd']:.4f} | Signal: {row['macd_signal']:.4f} | Hist: {row['macd_hist']:.4f}")
-    #log_lines.append(f"ATR: {row['atr']:.4f}")
-    #log_lines.append(f"VOLUME: {row['volume']:.4f}")
-    #log_lines.append(f"Action to Take: {action}")
-    #log_lines.append(f"Active Trades: {len(state.txid)}")
-    ## Write all logs at once
-    #test_logger.info('\n'.join(log_lines))
-        #log_lines.append(line)
-        #
-
-def stock_backtest(thresholds,genetic_test_file,symbol):
-    #### SYMBOL ####
-    dailyValues = {"time":[],}
-    print(config.timeframe)
-    request_params = StockBarsRequest(
-                            symbol_or_symbols=[symbol],
-                            timeframe=config.timeframe,
-                            start=datetime(config.start_year, config.start_month, config.start_day),
-                            end=datetime(config.end_year, config.end_month, config.end_day)
-                     )
-    state = new_config()
-
-    bars = stock_client.get_stock_bars(request_params)
-    # convert to dataframe
-    backtest(request_params, bars, symbol, thresholds, genetic_test_file,state)
-
-
-
-def crypto_backtest(thresholds,genetic_test_file,symbol):
-    #### SYMBOL ####
-    dailyValues = {"time":[],}
-
-    request_params = CryptoBarsRequest(
-                            symbol_or_symbols=[symbol],
-                            timeframe=config.timeframe,
-                            start=datetime(config.start_year, config.start_month, config.start_day),
-                            end=datetime(config.end_year, config.end_month, config.end_day)
-                     )
-    state = new_config()
-
-    bars = crypto_client.get_crypto_bars(request_params)
-    # convert to dataframe
-    backtest(request_params,bars,symbol,thresholds, genetic_test_file,state)
 
 def graph(request_params, bars, symbol):
 
@@ -488,11 +99,11 @@ def graph(request_params, bars, symbol):
 
     periods = config.period_map.get(tf_str, config.period_map[config.period])
 
-    rsi = calculateRSI(bars.df, period=periods["rsi"])
-    macd, macd_signal, macd_hist = calculateMACD(bars.df, periods["macd_fast"], periods["macd_slow"], periods["macd_signal"])
-    bb_upper, bb_mid, bb_lower, bb_distance, bb_median_distance_from_upper, bb_median_distance_from_lower, bb_bandwidth, bb_bandwidth_max, bb_bandwidth_min, bb_bandwidth_avg, bb_sma_position = calculateBollingerBands(bars.df, period=periods["bb"])
-    atr = calculateATR(bars.df, period=periods["atr"])
-    sma, ema, cma, ten_ema, ten_prev_ema, twenty_ema, prev_twenty_ema, fifty_ema, prev_fifty_ema, two_hundred_ema = calculateMovingAverages(bars.df, window=periods["sma"])
+    rsi = calculations.calculateRSI(bars.df, period=periods["rsi"])
+    macd, macd_signal, macd_hist = calculations.calculateMACD(bars.df, periods["macd_fast"], periods["macd_slow"], periods["macd_signal"])
+    bb_upper, bb_mid, bb_lower, bb_distance, bb_median_distance_from_upper, bb_median_distance_from_lower, bb_bandwidth, bb_bandwidth_max, bb_bandwidth_min, bb_bandwidth_avg, bb_sma_position = calculations.calculateBollingerBands(bars.df, period=periods["bb"])
+    atr = calculations.calculateATR(bars.df, period=periods["atr"])
+    sma, ema, cma, ten_ema, ten_prev_ema, twenty_ema, prev_twenty_ema, fifty_ema, prev_fifty_ema, two_hundred_ema = calculations.calculateMovingAverages(bars.df, window=periods["sma"])
     #print(sma)
     for (symbol,ts), value in sma.items():
         if pd.notna(value):
@@ -640,37 +251,31 @@ def crypto_graph():
     # convert to dataframe
     graph(request_params, bars, config.crypto_symbol)
 
-def get_stock_bars_once(symbol):
+def get_stock_bars_once(symbol, start_date, end_date):
     request_params = StockBarsRequest(
                             symbol_or_symbols=[symbol],
                             timeframe=config.timeframe,
-                            start=datetime(config.start_year, config.start_month, config.start_day),
-                            end=datetime(config.end_year, config.end_month, config.end_day)
+                            start=datetime(start_date[0], start_date[1], start_date[2]),
+                            end=datetime(end_date[0], end_date[1], end_date[2])
                      )
 
 
     bars = stock_client.get_stock_bars(request_params)
     return request_params, bars
 
-def get_crypto_bars_once(symbol):
+def get_crypto_bars_once(symbol, start_date, end_date):
     request_params = CryptoBarsRequest(
                             symbol_or_symbols=[symbol],
                             timeframe=config.timeframe,
-                            start=datetime(config.start_year, config.start_month, config.start_day),
-                            end=datetime(config.end_year, config.end_month, config.end_day)
+                            start=datetime(start_date[0], start_date[1], start_date[2]),
+                            end=datetime(end_date[0], end_date[1], end_date[2])
                      )
 
 
     bars = crypto_client.get_crypto_bars(request_params)
     return request_params, bars
 
-def new_config():
-    state = config.TradingState()
-    state.reset()
-    return state
-
 def population_test(symbol, generation, max_population, request_params, bars):
-    print("yo")
 
     #print('got the data')
     safe_symbol = symbol.replace("/", "_")
@@ -687,7 +292,7 @@ def population_test(symbol, generation, max_population, request_params, bars):
     #print(f"Using Generation File: {generation_file} and Trial File: {trial_results_file}\n")
     with open(generation_file) as population_data:
         population = json.load(population_data)
-        print(population[0])
+        #print(population[0])
         diversity = genetic_testing.measure_diversity(population)
         #print(f"Diversity: {diversity}")
         # records specimen run based on genetic backtesting
@@ -698,23 +303,23 @@ def population_test(symbol, generation, max_population, request_params, bars):
                 futures = []
                 for specimen in population:
                     #print(specimen)
-                    state_config = new_config()
-                    futures.append(executor.submit(backtest, request_params, bars, symbol, specimen, trial_results_file, state_config))
+                    state_config = config.new_config()
+                    futures.append(executor.submit(trade.trade_evaluation, request_params, bars, symbol, specimen, trial_results_file, state_config,"backtest"))
                 #print("iiiihS")
                 # Wait for all to complete
                 for future in futures:
                     future.result()
 
     if os.path.isfile(trial_results_file):
-        print("Running csv fitness sorting")
+        #print("Running csv fitness sorting")
         trade.sort_csv_by_fitness(trial_results_file)
-        print("Recording Fitness Score Averages")
+        #print("Recording Fitness Score Averages")
         df = pd.read_csv(trial_results_file)
         average_profit = df["profit"].mean()
         fitness_average = df["fitness_score"].mean()
 
         fitness_average, top_performers = genetic_testing.fitness_evaluation(trial_results_file, generation, safe_symbol, max_population)
-        print(f"Fitness evaluation complete: {fitness_average} {top_performers}")
+        #print(f"Fitness evaluation complete: {fitness_average} {top_performers}")
         return fitness_average, top_performers, average_profit, diversity
 
     else:
@@ -724,15 +329,17 @@ def get_safe_symbol(symbol):
     return symbol.replace("/", "_")
 
 def test_top_dog(symbol,trade_type):
-    print(trade_type)
+    #print(trade_type)
     safe_symbol = get_safe_symbol(symbol)
+    #print(config.timeframe_file_name,safe_symbol)
     with open(f'populations/generations/{config.timeframe_file_name}-{safe_symbol}/top_dog.json') as top_dog:
+
         top_dog = json.load(top_dog)
         print(top_dog)
         if trade_type == "stocks":
-            stock_backtest(top_dog,"",symbol)
+            trade.stock_evaluation(top_dog,"",symbol,"backtest", None)
         elif trade_type == "crypto":
-            crypto_backtest(top_dog,"",symbol)
+            trade.crypto_evaluation(top_dog,"",symbol,"backtest", None)
 
 
 def get_top_dog(symbol):
@@ -785,6 +392,96 @@ def get_generation_length(symbol):
             gen += 1
     return gen
 
+
+# ── US equity market hours (NYSE / NASDAQ) ──────────────────────────
+# Regular session: 9:30 AM – 4:00 PM ET, Mon-Fri
+_ETS = ZoneInfo("America/New_York")
+_MORNING = 9 * 60 + 30   # 570  (9:30 AM)
+_CLOSING = 16 * 60       # 960  (4:00 PM)
+_EOD_BAR_CLOSED = False   # tracks whether we already closed the final bar today
+last_bar_timestamp = None
+
+
+def is_market_open():
+    """Return True if current ET time is within regular trading hours on a weekday."""
+    now_et = datetime.now(_ETS)
+    if now_et.weekday() >= 5:          # Sat=5, Sun=6
+        return False
+    minutes = now_et.hour * 60 + now_et.minute
+    return _MORNING <= minutes < _CLOSING
+
+open_price,high,low,close,volume,trade_count,vwap = 0.0,0.0,99999999999.0,0.0,0.0,0.0,0.0
+async def stock_data_handler(data):
+    global last_bar_timestamp, high,low,close,volume,trade_count,vwap, barset, open_price
+    # ── skip data outside market hours (stocks only) ───────────────
+
+    symbol, trade_type, action = parse_args()
+    # … rest of handler unchanged …
+    open = open_price
+    symbol, trade_type, action = parse_args()
+    minute = datetime.now().minute
+    #print(data)
+    #print(data.timestamp)
+    #print(datetime.now().minute)
+    count = 0
+    high = max(high, data.high)
+    low = min(low, data.low)
+    close = data.close
+    volume += data.volume
+    trade_count += data.trade_count
+    vwap = data.vwap
+    #print(last_bar_timestamp)
+    if config.timeframe == config.minute_15:
+        if last_bar_timestamp is not None:
+            timethingy = ((datetime.now().minute - last_bar_timestamp.minute) % 15)
+            print(f"timethingy:{timethingy}, {(datetime.now().minute - last_bar_timestamp.minute)}")
+
+        if last_bar_timestamp is None or datetime.now().minute in [0,15,30,45] or (datetime.now().minute - last_bar_timestamp.minute) % 15 == 0 or (datetime.now().minute - last_bar_timestamp.minute) >= 15:
+            # First data point of a new bar — record open
+            print(barset)
+            open_price = data.open
+            last_bar_timestamp = data.timestamp
+
+            # take first open price
+            open = data.open
+            print(f"oh shit it's minute {minute}")
+            frame = {
+            'open': open,
+            'high': high,
+            'low': low,
+            'close': close,
+            'volume': volume,
+            'trade_count': trade_count,
+            'vwap': vwap,
+        }
+            idx = pd.MultiIndex.from_tuples([(symbol, data.timestamp)], names=['symbol', 'timestamp'])
+            new_row = pd.DataFrame([frame], index=idx)
+            barset = pd.concat([barset, new_row])
+            #print(data)
+            open,high,low,close,volume,trade_count,vwap = 0.0,0.0,0.0,0.0,0.0,0.0,0.0
+        else:
+            frame = {
+            'open': open,
+            'high': high,
+            'low': low,
+            'close': close,
+            'volume': volume,
+            'trade_count': trade_count,
+            'vwap': vwap,
+        }
+            idx = pd.MultiIndex.from_tuples([(symbol, data.timestamp)], names=['symbol', 'timestamp'])
+            new_row = pd.DataFrame([frame], index=idx)
+            barset = pd.concat([barset, new_row])
+            #print(data)
+            #open,high,low,close,volume,trade_count,vwap = 0.0,0.0,0.0,0.0,0.0,0.0,0.0
+        #print("gonna see if this hoe can trade")
+        global thresholds
+        if trade_type == "stocks" and is_market_open():
+            trade.stock_evaluation(thresholds,"",symbol,"paper_trade", barset)
+        elif trade_type == "crypto":
+            trade.crypto_evaluation(thresholds,"",symbol,"paper_trade",barset)
+
+
 def main():
     trials = []
 
@@ -801,23 +498,24 @@ def main():
         print(trade_type)
         request_params,bars = "",""
         if trade_type == "crypto":
-            print("getting crypto")
-            request_params, bars = get_crypto_bars_once(symbol)
+            #print("getting crypto")
+            request_params, bars = get_crypto_bars_once(symbol,[config.start_year, config.start_month, config.start_day],[config.end_year, config.end_month, config.end_day])
         elif trade_type == "stocks":
-            print("getting sotkcs")
-            request_params, bars = get_stock_bars_once(symbol)
+            #print("getting stocks")
+            request_params, bars = get_stock_bars_once(symbol,[config.start_year, config.start_month, config.start_day],[config.end_year, config.end_month, config.end_day])
         else:
             print("Choose a market.")
 
         if request_params == "" or bars == "":
             print("Did not receive market data.")
 
-        print(f"Generation length: {beginning_generation}")
+        #print(f"Generation length: {beginning_generation}")
 
-        for generation in range(beginning_generation, config.max_generations):
-            print(generation)
-            print(f'Starting Generation: {generation}')
-            print(f"Symbol: {symbol}")
+        for generation in range(config.max_generations):
+            #print(generation)
+            #print(f'Starting Generation: {generation}')
+            #print(f"Symbol: {symbol}")
+            #print(symbol,generation,config.max_population,request_params,bars)
             fitness_average, top_performers, average_profit, diversity = population_test(symbol, generation, config.max_population, request_params, bars)
             trials.append({"fitness_average":fitness_average, "top_performers":top_performers, "profit_average": average_profit, "diversity":diversity})
         genetic_testing.graph_fitness_performance_by_generation(safe_symbol, trials)
@@ -828,8 +526,59 @@ def main():
             get_top_dog(symbol)
         test_top_dog(symbol,trade_type)
 
-        #print(f'Generation {generation} complete, beginning generation {generation+1}')
+    elif action == "paper-trade":
+        print("paypuh trade")
+        print(trade_type)
+        wss_client = ""
+        global barset
+        bars = ""
+        request_params = ""
+        paper=True #enables paper trading
+        if trade_type == "stocks":
+            wss_client = StockDataStream(config.api_key, config.secret_key)
+            request_params = StockBarsRequest(
+                                    symbol_or_symbols=symbol,
+                                    timeframe=config.timeframe,
+                                    start=datetime.now() + timedelta(days=-90),
+                                    end=datetime.now()
+                                )
+            bars = stock_client.get_stock_bars(request_params)
+            barset = bars.df
+            #trading_client = TradingClient(config.api_key, config.secret_key, paper=paper)
+            wss_client = StockDataStream(config.api_key, config.secret_key)
+        elif trade_type == "crypto":
+            request_params = CryptoBarsRequest(
+                                    symbol_or_symbols=symbol,
+                                    timeframe=config.timeframe,
+                                    start=datetime.now() + timedelta(days=-90),
+                                    end=datetime.now()
+                                )
+            bars = crypto_client.get_crypto_bars(request_params)
+            barset = bars.df
 
+            wss_client = CryptoDataStream(config.api_key, config.secret_key)
+        trading_client = TradingClient(config.api_key, config.secret_key, paper=paper)
+        wss_client.subscribe_bars(stock_data_handler, symbol)
+        print(trade.get_active_orders(trading_client,symbol))
+        global thresholds
+        thresholds = config.champion
+
+
+        #trade.trade_evaluation(request_params,bars,symbol,thresholds, "",config.new_config(),"paper_trade")
+        # Before wss_client.run():
+        #async def _run():
+        #    # Check every 30 seconds
+        #    asyncio.get_event_loop().call_scheduled(30, lambda: #check_and_close_bar(symbol, trade_type))
+        #    wss_client.run()
+
+        #asyncio.run(_run())
+        wss_client.run()
+        #wss_client.subscribe_daily_bars(stock_data_handler,"XRP/USD")
+
+
+        #wss_client.run()
+        #trade.get_active_orders(trading_client,symbol)
+        #print(f'Generation {generation} complete, beginning generation {generation+1}')
     # extract top 30% scores
     # allow fitness score to dictate breeding chance
     # pair breeding to create 2 offspring, doubling viable population

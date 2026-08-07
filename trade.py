@@ -3,8 +3,23 @@ import config
 import csv
 import os
 import re
+import numpy as np
 import threading
 import genetic_testing
+import calculations
+from alpaca.data.live import CryptoDataStream
+import config
+from alpaca.trading.client import TradingClient
+from alpaca.trading.requests import GetOrdersRequest, MarketOrderRequest, TakeProfitRequest, StopLossRequest
+from datetime import datetime, timedelta
+import pandas as pd
+import trade
+from alpaca.trading.enums import OrderSide, QueryOrderStatus, TimeInForce
+from alpaca.data import CryptoHistoricalDataClient, StockBarsRequest, CryptoBarsRequest, StockHistoricalDataClient, OptionHistoricalDataClient
+
+crypto_client = CryptoHistoricalDataClient()
+stock_client = StockHistoricalDataClient(config.api_key, config.secret_key)
+option_client = OptionHistoricalDataClient(config.api_key, config.secret_key)
 
 def get_active_trades(ledger):
     active_trades = {}
@@ -32,7 +47,7 @@ def backtest_trade(symbol, current_price, action, timestamp, trade_id, state):
         if total_cost > state.balance:
             # Buy what we can afford
             shares = float((state.balance) / effective_buy_price)
-            print(shares)
+            #print(shares)
             total_cost = effective_buy_price * shares
             #print(f"Buying what we can afford: {total_cost}, {shares}, {current_price}")
             if shares == 0:
@@ -102,7 +117,59 @@ def backtest_trade(symbol, current_price, action, timestamp, trade_id, state):
 
     return state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id
 
+def get_active_orders(client,symbol):
+    #params = GetOrdersRequest(status=QueryOrderStatus.ALL)
+    symbol = symbol.replace("/", "")
+    open_orders = client.get_all_positions()
+    #open_orders = [o for o in open_orders if o.status != 'cancelled' and o.symbol == symbol]
+    #print(f"OPEN ORDERS: {open_orders}")
+    #print(len(open_orders))
+    return(len(open_orders))
 
+def paper_trade(symbol, trade_action, price):
+    max_shares = int(2000 / price)
+    target_position_value = 2000 * config.risk_per_trade_pct
+    shares = min(max_shares, (target_position_value / price))
+    effective_buy_price = price * (1 + config.slippage_pct)
+    total_cost = effective_buy_price * shares
+    stop_loss = price - (price * config.stop_loss)
+    take_profit = price + (price * config.take_profit)
+    #print(f"Shares u could buy: {shares}")
+    paper=True #enables paper trading
+    trading_client = TradingClient(config.api_key, config.secret_key, paper=paper)
+    active_trade_total = get_active_orders(trading_client,symbol)
+    if config.max_active_trades > active_trade_total:
+        #purchase_price = effective_buy_price * config.shares_purchase_qty
+        if total_cost > 2000:
+            # Buy what we can afford
+            shares = (2000.00 / effective_buy_price)
+            #print(f"Buying what we can afford: {total_cost}, {shares}, {current_price}")
+        #else:
+            #shares = config.shares_purchase_qty  # or dynamic calculation
+    print()
+    side = ""
+    if trade_action == "SELL":
+        side = OrderSide.SELL
+    if trade_action == "BUY":
+        side = OrderSide.BUY
+
+     #preparing orders
+    market_order_data = MarketOrderRequest(
+                        symbol=symbol,
+                        qty=shares,
+                        side=side,
+                        limit_price = price,
+                        time_in_force=TimeInForce.DAY,
+                        take_profit=TakeProfitRequest(limit_price=take_profit),
+                        stop_lost=StopLossRequest(stop_price=stop_loss)
+                        )
+
+    # Market order
+    market_order = trading_client.submit_order(
+                    order_data=market_order_data
+                   )
+    print("Market order made")
+    print(market_order)
 
 def c(text, color, bg=None):
     """Wrap text in ANSI color codes."""
@@ -352,3 +419,344 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
 
     print(f"\n{box_sep}\n")
     print()
+
+def execute_trades(df,symbol,state,evaluation_type):
+
+    for row in df.itertuples():
+        #print(state.trade_ledger)
+        #print(f"hi {ts}")
+        #import pandas
+        #state_ledger_np = pandas.DataFrame(state.trade_ledger)
+        #print(state_ledger_np)
+        #print(row.id)
+        ts = row.Index
+
+        date = ts.date()
+        action = row.action
+        open = row.open
+        close = row.close
+        high = row.high
+        #print(date, row.action, open)
+        # SL/TP check — iterate active trades in-place, zero allocations
+        if evaluation_type == "backtest":
+            for tid in list(state.txid):
+                if tid in state.trade_ledger:
+                    t = state.trade_ledger[tid]
+                    if t["stop_loss"] >= close:
+                        #print(f'{date} stop loss: {tid}, value: {t["stop_loss"]}, open: {open}')
+                        # Close the trade — removes from txid and ledger
+                        if evaluation_type == "backtest":
+                            state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, _ = \
+                                trade.backtest_trade(symbol, open, "STRONG SELL", date, tid, state)
+                        state.txid.remove(tid)
+                    elif t["take_profit"] <= open:
+                        #print(f'{date} take profit: {tid}, value: {t["take_profit"]}, open: {open}')
+                        if evaluation_type == "backtest":
+                            state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, _ = \
+                            trade.backtest_trade(symbol, open, "STRONG SELL", date, tid, state)
+                        state.txid.remove(tid)
+
+        #print(action)
+        if action == "STRONG BUY":
+            if evaluation_type == "backtest":
+                state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, date, None, state)
+                if trade_id is not None:
+                    #log_lines.append(f"BUY DETECTED FOR {state.txid}, {state.balance}")
+                    state.txid.append(trade_id)
+            elif evaluation_type == "paper_trade":
+                print(f"Buy Signal {open}")
+                trade.paper_trade(symbol,"BUY",close)
+            #in_position = True
+        elif action == "STRONG SELL" and len(state.txid) > 0:
+            if evaluation_type == "backtest":
+                state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, date, state.txid[0], state)
+            elif evaluation_type == "paper_trade":
+                print(f"Sell Signal {open}")
+                trade.paper_trade(symbol,"SELL",close)
+            state.txid.pop(0)  # ← remove the closed trade from the FIFO queue
+
+            #log_lines.append(f"SELL DETECTED FOR {state.txid}, {state.balance}")
+            #in_position = False
+
+def compute_signals(request_params,bars,symbol,thresholds):
+    #print("Beginning Trade evaluation")
+
+    # Convert BarSet → DataFrame if needed
+    if not isinstance(bars, pd.DataFrame):
+        bars = bars.df
+
+
+    if thresholds == "":
+        thresholds = config.indicator_thresholds
+    #test_logger = get_backtest_logger(symbol)
+
+    tf_str = str(request_params.timeframe)  # e.g., '1 Day'
+
+    periods = config.period_map.get(tf_str, config.period_map[config.period])
+    volume = calculations.calculateVolume(bars, window=periods["volume"])
+    rsi = calculations.calculateRSI(bars, period=periods["rsi"])
+    macd, macd_signal, macd_hist = calculations.calculateMACD(bars, periods["macd_fast"], periods["macd_slow"], periods["macd_signal"])
+    bb_upper, bb_mid, bb_lower, bb_distance, bb_median_distance_from_upper, bb_median_distance_from_lower, bb_bandwidth, bb_bandwidth_max, bb_bandwidth_min, bb_bandwidth_avg, bb_sma_position = calculations.calculateBollingerBands(bars, period=periods["bb"])
+    atr = calculations.calculateATR(bars, period=periods["atr"])
+    sma, ema, cma, ten_ema, ten_prev_ema, twenty_ema, prev_twenty_ema, fifty_ema, prev_fifty_ema, two_hundred_ema = calculations.calculateMovingAverages(bars, window=periods["sma"],
+    ema_fast=periods.get("ema_fast", 10),
+    ema_slow=periods.get("ema_slow", 200))
+
+    # Print daily indicator values one-by-one for backtesting
+
+## Lets try to vectorize this instead...
+# Before the loop - extract all indicators into a DataFrame once
+    timestamps = bars.index.get_level_values('timestamp').unique()
+    df = pd.DataFrame(index=timestamps)
+    df['id'] = thresholds['id']
+    df['open'] = bars.xs(symbol, level='symbol')['open']
+    df['close'] = bars.xs(symbol, level='symbol')['close']
+    df['high'] = bars.xs(symbol, level='symbol')['high']
+    df['low'] = bars.xs(symbol, level='symbol')['low']
+    df['rsi'] = rsi[symbol]
+    df['macd'] = macd[symbol]
+    df['macd_signal'] = macd_signal[symbol]
+    df['macd_hist'] = macd_hist[symbol]
+    df['macd_prev'] = macd[symbol].shift(1)        # replaces lines 141-146
+    df['macd_sig_prev'] = macd_signal[symbol].shift(1)
+    df['macd_hist_prev'] = macd_hist[symbol].shift(1)
+    df['bb_upper'] = bb_upper[symbol]
+    df['bb_middle'] = bb_mid[symbol]
+    df['bb_lower'] = bb_lower[symbol]
+    df['bb_sma_pos'] = bb_sma_position[symbol]
+    df['bb_bandwidth'] = bb_bandwidth[symbol]
+    df['bb_bandwidth_avg'] = bb_bandwidth_avg
+    df['atr'] = atr[symbol]
+    df['volume'] = volume[symbol]
+    df['ema'] = ema[symbol]
+    df['cma'] = cma[symbol]
+    df['ten_ema'] = ten_ema[symbol]
+    df['twenty_ema'] = twenty_ema[symbol]
+    df['fifty_ema'] = fifty_ema[symbol]
+    df['two_hundred_ema'] = two_hundred_ema[symbol]
+    df['sma'] = sma[symbol]
+
+    # Returns - already vectorized with shift
+    close = df['close']
+
+    df['ret_1d'] = (close - close.shift(1)) / close.shift(1) * 100
+    df['ret_3d'] = (close - close.shift(3)) / close.shift(3) * 100
+    df['ret_5d'] = (close - close.shift(5)) / close.shift(5) * 100
+
+    trend_t = thresholds
+    dev_smooth_window = periods.get("ema_dev_smooth", 10)
+    raw_ema_dev = df['ten_ema'].sub(df['two_hundred_ema']).abs() / df['two_hundred_ema'].abs() * 100
+    ema_dev = raw_ema_dev.rolling(window=dev_smooth_window).mean()
+    #ema_dev = df['ten_ema'].sub(df['two_hundred_ema']).abs() / df['two_hundred_ema'].abs() * 100
+
+    conditions = [
+        df['ret_1d'].abs() >= trend_t['ret_1d_strong'],
+        df['ret_3d'].abs() >= trend_t['ret_3d_strong'],
+        df['ret_3d'].abs() >= trend_t['ret_3d_mild'],
+        df['ret_5d'].abs() >= trend_t['ret_5d_mild'],
+        df['ten_ema'] > df['twenty_ema'],
+        df['ten_ema'] < df['twenty_ema'],
+        ema_dev < trend_t['ema_deviation'],
+    ]
+    choices = [
+        np.where(df['ret_1d'] > 0, 'STRONG UPTREND', 'STRONG DOWNTREND'),
+        np.where(df['ret_3d'] > 0, 'STRONG UPTREND', 'STRONG DOWNTREND'),
+        np.where(df['ret_3d'] > 0, 'UPTREND', 'DOWNTREND'),
+        np.where(df['ret_5d'] > 0, 'UPTREND', 'DOWNTREND'),
+        'UPTREND',
+        'DOWNTREND',
+        'RANGING',
+    ]
+    # np.select picks first matching condition; need direction for STRONG cases
+    positions = pd.Series('RANGING', index=df.index)
+    positions[df['ret_1d'].abs() >= trend_t['ret_1d_strong']] = np.where(df['ret_1d'] > 0, 'STRONG UPTREND', 'STRONG DOWNTREND')
+    positions[(df['ret_1d'].abs() < trend_t['ret_1d_strong']) & (df['ret_3d'].abs() >= trend_t['ret_3d_strong'])] = np.where(df['ret_3d'] > 0, 'STRONG UPTREND', 'STRONG DOWNTREND')
+    positions[(df['ret_3d'].abs() < trend_t['ret_3d_strong']) & (df['ret_3d'].abs() >= trend_t['ret_3d_mild'])] = np.where(df['ret_3d'] > 0, 'UPTREND', 'DOWNTREND')
+    positions[(df['ret_5d'].abs() < trend_t['ret_5d_mild']) & (df['ret_5d'].abs() >= trend_t['ret_5d_mild'])] = np.where(df['ret_5d'] > 0, 'UPTREND', 'DOWNTREND')
+    positions[(df['ten_ema'] > df['twenty_ema']) & ~(df['ret_1d'].abs() >= trend_t['ret_1d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_mild']) & ~(df['ret_5d'].abs() >= trend_t['ret_5d_mild'])] = 'UPTREND'
+    positions[(df['ten_ema'] < df['twenty_ema']) & ~(df['ret_1d'].abs() >= trend_t['ret_1d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_mild']) & ~(df['ret_5d'].abs() >= trend_t['ret_5d_mild'])] = 'DOWNTREND'
+    positions[ema_dev < trend_t['ema_deviation']] = 'RANGING'
+    df['position'] = positions
+
+    # Vectorized RSI Scoring
+    rsi_t = thresholds
+    rsi_trend_score = pd.Series(0.0, index=df.index)
+
+    mask_uptrend = df['position'].isin(('STRONG UPTREND', 'UPTREND'))
+    rsi_trend_score[mask_uptrend] += np.select([
+        df.loc[mask_uptrend, 'rsi'] > rsi_t['rsi_ob_uptrend'],
+        df.loc[mask_uptrend, 'rsi'] > rsi_t['rsi_bull_uptrend'],
+        df.loc[mask_uptrend, 'rsi'] > rsi_t['rsi_osc_uptrend'],
+    ], [-2, -1, 0], default=np.where(
+        df.loc[mask_uptrend, 'rsi'] > rsi_t['rsi_os_uptrend'], 2, 2
+    ))
+
+    mask_downtrend = df['position'].isin(('STRONG DOWNTREND', 'DOWNTREND'))
+    rsi_trend_score[mask_downtrend] += np.select([
+        df.loc[mask_downtrend, 'rsi'] > rsi_t['rsi_ob_downtrend'],
+        df.loc[mask_downtrend, 'rsi'] > rsi_t['rsi_bear_downtrend'],
+        df.loc[mask_downtrend, 'rsi'] > rsi_t['rsi_osc_downtrend'],
+    ], [-2, -1, 0], default=np.where(
+        df.loc[mask_downtrend, 'rsi'] > rsi_t['rsi_os_downtrend'], 2, 2
+    ))
+
+    mask_range = df['position'] == 'RANGING'
+    rsi_trend_score[mask_range] += np.select([
+        df.loc[mask_range, 'rsi'] > rsi_t['rsi_ob_range'],
+        df.loc[mask_range, 'rsi'] > rsi_t['rsi_bull_range'],
+        df.loc[mask_range, 'rsi'] > rsi_t['rsi_osc_range'],
+    ], [-2, -1, 0], default=np.where(
+        df.loc[mask_range, 'rsi'] > rsi_t['rsi_os_range'], 2, 2
+    ))
+    df['trend_score'] = rsi_trend_score
+
+    # Vectorized BB Volume ATR MACD
+    bb_t = thresholds
+    vol_t = thresholds
+    atr_t = thresholds
+
+    volatility_score = pd.Series(0.0, index=df.index)
+
+    # BB upper touch
+    volatility_score += np.select([
+        df['bb_sma_pos'] >= bb_t['bb_touch_upper'],
+        df['bb_sma_pos'] >= bb_t['bb_approach_upper']
+    ], [1, 0.5], default=0)
+
+    # BB lower touch
+    volatility_score += np.select([
+        df['bb_sma_pos'] <= bb_t['bb_touch_lower'],
+        df['bb_sma_pos'] <= bb_t['bb_approach_lower']
+    ], [1, 0.5], default=0)
+
+    # BB outside band
+    volatility_score += np.where((df['sma'] > df['bb_upper']) | (df['bb_sma_pos'] > 100), 2, 0)
+    volatility_score -= np.where((df['sma'] < df['bb_lower']) | (df['bb_sma_pos'] < 0), 2, 0)
+
+    # BB bandwidth
+    bw_dev = (df['bb_bandwidth'] - df['bb_bandwidth_avg']) / df['bb_bandwidth_avg'] * 100
+    volatility_score += np.where(bw_dev < bb_t['bb_bw_squeeze'], -1, 0)
+    volatility_score += np.where(bw_dev > bb_t['bb_bw_surge'], 1, 0)
+    volatility_score += np.where((bw_dev >= bb_t['bb_bw_squeeze']) & (bw_dev <= bb_t['bb_bw_surge']) & (bw_dev < 0), -1, 0)
+    volatility_score += np.where((bw_dev >= bb_t['bb_bw_squeeze']) & (bw_dev <= bb_t['bb_bw_surge']) & (bw_dev > 0), 1, 0)
+
+    # ATR
+    volatility_score += np.where(df['atr'] > atr_t['atr_high'], 1, 0)
+    volatility_score += np.where(df['atr'] < atr_t['atr_low'], -1, 0)
+
+    # MACD crosses
+    volatility_score += np.where((df['macd_signal'] <= df['macd']) & (df['macd_sig_prev'] >= df['macd_prev']), 1, 0)
+    volatility_score += np.where((df['macd_signal'] >= df['macd']) & (df['macd_sig_prev'] <= df['macd_prev']), -1, 0)
+    volatility_score += np.where((df['macd'] > 0) & (df['macd_prev'] < 0), 1, 0)
+    volatility_score += np.where((df['macd'] < 0) & (df['macd_prev'] > 0), -1, 0)
+
+    df['volatility_score'] = volatility_score
+
+    # Volume score
+    vol_score_final = np.where(df['volume'] >= vol_t['vol_high'], 1,
+                        np.where(df['volume'] < vol_t['vol_neutral'], -1, 0))
+    df['volume_score'] = vol_score_final
+
+    # Trend score from position
+    trend_score = np.select([
+        df['position'] == 'STRONG UPTREND',
+        df['position'] == 'UPTREND',
+        df['position'] == 'RANGING',
+        df['position'] == 'DOWNTREND',
+        df['position'] == 'STRONG DOWNTREND',
+    ], [2, 1, 0, -1, -2], default=0).astype(float)
+
+    # Trade score
+    df['trade_score'] = trend_score + rsi_trend_score + (df['volatility_score'] * 0.5) + df['volume_score']
+
+    # Final action
+    score_t = thresholds
+    df['action'] = np.select([
+        df['trade_score'] >= score_t['strong_buy'],
+        df['trade_score'] >= score_t['buy'],
+        df['trade_score'] <= score_t['strong_sell'],
+        df['trade_score'] <= score_t['sell'],
+    ], ['STRONG BUY', 'BUY', 'STRONG SELL', 'SELL'], default='HOLD')
+
+    #for ts in bars.df.index.get_level_values('timestamp').unique():
+    #    print(f"bye {ts}")
+    #in_position = False
+    log_lines = []  # batch logging
+    #    log_lines.append(f"Beginning trading on the following specimen: {thresholds}")
+    #print()
+    #print(f"{thresholds['id']} complete")
+    #print("=" * 50)
+    #latest = df.iloc[-1]
+    #print(f"Date: {latest.name}")
+    #print(f"OHLC: O={latest['open']:.4f} H={latest['high']:.4f} L={latest['low']:.4f} C={latest['close']:.4f} | Vol={latest['volume']:.4f}")
+    #print(f"TRADE SCORE: {latest['trade_score']:.2f}")
+    #print(f"TREND SCORE: {latest['trend_score']:.2f}")
+    #print(f"VOLUME SCORE: {latest['volume_score']:.2f}")
+    #print(f"VOLATILITY SCORE: {latest['volatility_score']:.2f}")
+    #print(f"SMA: {latest['sma']:.4f} | EMA: {latest['ema']:.4f} | CMA: {latest['cma']:.4f} | 10 EMA: {latest['ten_ema']:.4f} | 20 EMA: {latest['twenty_ema']:.4f} | 50 EMA: {latest['fifty_ema']:.4f} | 200 EMA: {latest['two_hundred_ema']:.4f}")
+    #print(f"BB:  U={latest['bb_upper']:.4f} M={latest['bb_middle']:.4f} L={latest['bb_lower']:.4f}")
+    #print(f"TREND MOVEMENT: {latest['position']}")
+    #print(f"RSI: {latest['rsi']:.2f}")
+    #print(f"MACD: {latest['macd']:.4f} | Signal: {latest['macd_signal']:.4f} | Hist: {latest['macd_hist']:.4f}")
+    #print(f"ATR: {latest['atr']:.4f}")
+    #print(f"VOLUME: {latest['volume']:.4f}")
+    #print(f"Action to Take: {latest['action']}")
+    return df
+
+def stock_evaluation(thresholds,genetic_test_file,symbol,evaluation_type,bars):
+    #### SYMBOL ####
+    dailyValues = {"time":[],}
+    print(config.timeframe)
+    request_params = StockBarsRequest(
+                            symbol_or_symbols=[symbol],
+                            timeframe=config.timeframe,
+                            start=datetime(config.start_year, config.start_month, config.start_day),
+                            end=datetime(config.end_year, config.end_month, config.end_day)
+                     )
+    state = config.new_config()
+    if bars is None:
+        bars = stock_client.get_stock_bars(request_params)
+    # convert to dataframe
+    trade.trade_evaluation(request_params, bars, symbol, thresholds, genetic_test_file,state,evaluation_type)
+
+def crypto_evaluation(thresholds,genetic_test_file,symbol,evaluation_type,bars):
+    #### SYMBOL ####
+    dailyValues = {"time":[],}
+
+    request_params = CryptoBarsRequest(
+                            symbol_or_symbols=[symbol],
+                            timeframe=config.timeframe,
+                            start=datetime(config.start_year, config.start_month, config.start_day),
+                            end=datetime(config.end_year, config.end_month, config.end_day)
+                     )
+    state = config.new_config()
+    if bars is None:
+        bars = crypto_client.get_crypto_bars(request_params)
+
+    # convert to dataframe
+    trade.trade_evaluation(request_params,bars,symbol,thresholds, genetic_test_file,state,evaluation_type)
+
+# evaluation type such as backtest and paper_trade
+def trade_evaluation(request_params, bars, symbol, thresholds, genetic_test_file, state, evaluation_type):
+    #print("yo - trade eval")
+    df = compute_signals(request_params,bars,symbol,thresholds)
+    if evaluation_type == "paper_trade":
+        #print("we paper trading gang")
+        #print(df.tail(1))
+        execute_trades(df.tail(1),symbol,state,"paper_trade")
+    elif evaluation_type == "backtest":
+        #print("we backtesting gang")
+        execute_trades(df,symbol,state,"backtest")
+    else:
+        print(f"Evaluation type not found: {evaluation_type}")
+    if len(state.trade_ledger) > 0:
+        if evaluation_type == "backtest":
+            wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount = trade.get_trade_data(state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran)
+            #trade.record_trial_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state)
+            if genetic_test_file != "":
+                trade.record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state, genetic_test_file)
+            else:
+                trade.print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, state)
+                #elif evaluation_type == "paper_trade":
+            #print()
+            #trade here

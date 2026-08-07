@@ -12,8 +12,8 @@ stock_symbol = "XOM"
 crypto_symbol = "ETH/USD"
 
 # Date Range
-start_year, start_month, start_day = 2026, 1, 1
-end_year, end_month, end_day = 2026, 4, 1
+start_year, start_month, start_day = 2022, 4,1
+end_year, end_month, end_day = 2022, 8, 2
 
 # Trade Settings
 risk_per_trade_pct = 0.20        # Risk 20% of balance per trade
@@ -33,14 +33,20 @@ hour = TimeFrame.Hour
 minute = TimeFrame.Minute
 minute_15 = TimeFrame(15, TimeFrameUnit.Minute)
 minute_30 = TimeFrame(30, TimeFrameUnit.Minute)
-timeframe = minute_15
+timeframe = minute
 period = '1 Minute'
-timeframe_file_name = "1m"
+timeframe_file_name = "15m"
 
 MAX_THREADS=200
-max_generations = 75
+max_generations = 200
 max_population = 200
 
+champion = {}
+
+def new_config():
+    state = TradingState()
+    state.reset()
+    return state
 
 class TradingState:
     """Mutable trading state that gets reset between population specimens."""

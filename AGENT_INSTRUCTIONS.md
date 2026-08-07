@@ -8,7 +8,7 @@ This is a **Python backtesting engine** for stocks and crypto that uses technica
 **Language:** Python 3.12
 **Virtual env:** `.venv/`
 
-**CLI usage:** `python main.py [SYMBOL]` — auto-detects crypto (contains "/") vs stocks
+**CLI usage:** `python main.py [ACTION] [SYMBOL]` — actions: `forward-test` (default), `genetic-test`, `backtest`, `forward_test`, `paper-trade`. Auto-detects crypto (contains "/") vs stocks.
 
 ---
 
@@ -16,24 +16,32 @@ This is a **Python backtesting engine** for stocks and crypto that uses technica
 
 ```
 alpaca/
-├── main.py              # Entry point, backtest engine, graphing
+├── main.py              # Entry point: GA evolution, forward-test, paper-trade, graphing
 ├── config.py            # All thresholds, API keys, state class, period map
-├── trade.py             # Trade execution logic, ledger, CSV recording, summary printing
+├── trade.py             # Trade execution, scoring logic, ledger, CSV recording, summary printing
+├── calculations.py      # Indicator calculation functions (RSI, MACD, BB, ATR, moving averages, volume)
 ├── genetic_testing.py   # GA: chromosome generation, mutation, breeding, fitness scoring
-├── trials.csv           # Output: backtest results for all population specimens
-├── results.txt          # Legacy output (old row-by-row indicator analysis)
+├── paper_trade.py       # Separate paper trading module with data fetching and WebSocket client
 ├── trading_signals.md   # Strategy documentation (original)
 ├── trading_signals_revised.md  # Strategy documentation (updated with fixes)
+├── SESSION_ANALYSIS.md  # Session analysis notes
+├── copilot-review.md    # Copilot review notes
+├── requirements.txt     # Python dependencies
+├── run_symbols.sh       # Shell script for running multiple symbols
+├── run_tickers_parallel.sh  # Shell script for parallel ticker execution
 ├── populations/
 │   ├── genesis.json     # Initial GA population (200 specimens, configurable via max_population)
-│   └── generations/     # Evolution output CSVs and JSON population files
-│       ├── backups/     # Backed-up generation CSVs
-│       └── {SYMBOL}/    # Symbol-specific generation subdirectories (e.g., MMM/, XOM/)
-│           ├── generation-{N}.csv      # Trial results for generation N
-│           └── generation-{N}.json     # Population JSON for generation N
+│   ├── generations/     # Active evolution output (CSV trial files + JSON population files)
+│   │   └── {timeframe}-{SYMBOL}/  # e.g., 15m-GEVO/, 1m-PLUG/
+│   │       ├── generation-{N}.json      # Population JSON for generation N
+│   │       ├── {timeframe}-{SYMBOL}-specimen-trials-generation-{N}.csv  # Trial results
+│   │       ├── top_dog.json             # Best specimen from last generation
+│   │       └── gen_0_top_contender.json # Best specimen from generation 0
+│   ├── generations-bak/ # Backed-up generations (17 symbol dirs: CRWD, IBM, KO, etc.)
+│   └── generations-pre-slippage/  # Pre-slippage generation data (21 symbol dirs + PNGs)
+├── img/                 # Fitness graph PNGs (e.g., GEVO.png, KUST.png, PLUG.png)
 ├── logs/                # Per-backtest log files (symbol + timestamp + date range based, currently empty)
 ├── main.log             # Main logger output
-├── nohup.out            # Output from nohup background runs (can be empty)
 └── .gitignore
 ```
 
@@ -44,10 +52,10 @@ alpaca/
 ### Core Flow
 
 1. **`main.py`** loads market data from Alpaca (stock or crypto bars)
-2. **`main.py`** computes technical indicators: RSI, MACD, Bollinger Bands, ATR, EMAs, volume
-3. **`main.py`** evaluates indicators against thresholds → produces a **trade score** → maps to action (STRONG BUY / BUY / HOLD / SELL / STRONG SELL)
-4. **`trade.py`** executes the trade: opens/closes positions, tracks P/L in a ledger
-5. At end of backtest: **`trade.py`** records results to `trials.csv` (per-generation CSVs) and `trials.csv` (cumulative)
+2. **`trade.py`** → `compute_signals()` calls `calculations.py` to compute technical indicators: RSI, MACD, Bollinger Bands, ATR, EMAs, volume
+3. **`trade.py`** → `compute_signals()` evaluates indicators against thresholds → produces a **trade score** → maps to action (STRONG BUY / BUY / HOLD / SELL / STRONG SELL)
+4. **`trade.py`** → `execute_trades()` executes the trade: opens/closes positions, tracks P/L in a ledger
+5. At end of backtest: **`trade.py`** records results to per-generation CSV files
 6. **Genetic algorithm** (in `main.py`'s `population_test()`): fetches market data **once** via `get_stock_bars_once()`/`get_crypto_bars_once()`, loads specimens from `populations/genesis.json` or generation JSON, runs each through backtest in parallel (`ThreadPoolExecutor`), breeds best performers, saves new generations
 
 ### Data Pre-fetch Pattern
@@ -60,57 +68,84 @@ alpaca/
 - **API credentials:** `api_key`, `secret_key` (Alpaca)
 - **`trade_for`:** String flag for trade type ("stocks" or "crypto")
 - **Symbols:** `stock_symbol` (default: "XOM"), `crypto_symbol` (default: "ETH/USD")
-- **Date range:** `start_year/month/day`, `end_year/month/day`
-- **`balance`:** Starting backtest balance ($1,000,000)
+- **Date range:** `start_year/month/day` (default: 2025-10-01), `end_year/month/day` (default: 2025-12-01)
+- **`balance`:** Starting backtest balance (2000)
 - **`MAX_THREADS`:** Max parallel workers (200)
-- **`max_generations`:** Maximum GA generations (50)
+- **`max_generations`:** Maximum GA generations (250)
 - **`max_population`:** Maximum population size (200)
-- **`shares_purchase_qty`:** Number of shares per trade (50)
+- **`shares_purchase_qty`:** Number of shares per trade (100)
 - **`max_active_trades`:** Maximum concurrent open trades (10)
+- **`risk_per_trade_pct`:** Risk percentage of balance per trade (0.20 = 20%)
+- **`slippage_pct`:** Slippage percentage for trade execution (0.003 = 0.3%)
+- **`take_profit`:** Take profit percentage (0.02 = 2%)
+- **`stop_loss`:** Stop loss percentage (0.01 = 1%)
+- **`timeframe`:** Bar timeframe (`TimeFrame.Minute` for 1-minute bars)
+- **`period`:** Timeframe display string ("1 Minute")
+- **`timeframe_file_name`:** Filename-safe timeframe string ("1m")
+- **`period_map`:** Indicator period configs keyed by timeframe string (1d, 1h, 30m, 15m, 1m)
+- **`indicator_thresholds` dict:** All threshold values for the scoring system (RSI levels, BB levels, volume ratios, ATR limits, score boundaries)
+- **`new_config()`:** Factory that creates a fresh `TradingState()` and calls `state.reset()` — used for per-specimen state isolation in `population_test()`
 - **TradingState class:** Mutable state shared across modules (ledger, balance, profit, buys/sells, txids, trade_ledger)
 - **`TradingState.sync_to_module(module)`:** Pushes all state attributes into a module's namespace
 - **`TradingState.sync_from_module(module)`:** Pulls all state attributes from a module's namespace back into the state object
-- **`period_map`:** Indicator period configs keyed by timeframe string (1d, 1h, 30m, 15m, 1m)
-- **`indicator_thresholds` dict:** All threshold values for the scoring system (RSI levels, BB levels, volume ratios, ATR limits, score boundaries)
-- **New thresholds:** `bb_approach_upper` (80), `bb_approach_lower` (20), `buy` (1.5), `sell` (-0.5)
 
 #### `main.py`
-- **`parse_args()`:** CLI argument parser — `python main.py [SYMBOL]`, auto-detects crypto vs stocks by "/" in symbol
+- **`parse_args()`:** CLI argument parser — `python main.py [ACTION] [SYMBOL]`, default action is "forward-test". Auto-detects crypto vs stocks by "/" in symbol. Supports actions: `forward-test`, `genetic-backtest`, `backtest`, `forward_test`, `paper-trade`
 - **`get_backtest_logger(symbol)`:** Creates per-backtest FileHandler logger, writes to `logs/` directory with filename based on symbol, timestamp, and date range
-- **Indicator calculators:** `calculateRSI()`, `calculateMACD()`, `calculateBollingerBands()`, `calculateATR()`, `calculateMovingAverages()`, `calculateVolume()`
-- **`backtest()`:** The main backtesting function. Takes bars data + thresholds, computes all indicators, evaluates scoring logic, generates actions, calls `trade.backtest_trade()`. Accepts `genetic_test_file` parameter for specimen CSV output.
-- **`get_stock_bars_once(symbol)` / `get_crypto_bars_once(symbol)`:** Returns `(request_params, bars)` tuple — used by `population_test()` to pre-fetch data before parallel backtests
-- **`stock_backtest()` / `crypto_backtest()`:** Convenience wrappers that fetch data and call `backtest()`
-- **`new_config()`:** Factory that creates a fresh `TradingState()` and calls `state.reset()` — used for per-specimen state isolation in `population_test()`
-- **`population_test(symbol, trade_type, generation, max_population)`:** Full GA runner — pre-fetches market data once, loads generation JSON, runs parallel backtests via `ThreadPoolExecutor`, sorts CSV by fitness, calls `record_fitness_score_average()` and `fitness_evaluation()`. Returns 3-tuple `(fitness_average, top_performers, average_profit)`. Skips re-running if CSV already exists.
-- **`main()`:** Entry point — checks for `population/genesis.json` (note: uses singular "population" — see Important Notes), runs up to 50 generations of GA, collects trial data into a list, passes it to `graph_fitness_performance_by_generation()`.
-- **`graph()`:** Matplotlib visualization of price + indicators (largely unused currently)
-- **`stock_graph()` / `crypto_graph()`:** Convenience wrappers around `graph()` for stock/crypto symbols
-- **Note:** Lines ~313-361 contain a **commented-out row-by-row backtest** version (the old implementation). The active code (lines ~142-311) uses **vectorized pandas/numpy** for performance.
+- **`get_stock_bars_once(symbol, start_date, end_date)` / `get_crypto_bars_once(symbol, start_date, end_date)`:** Returns `(request_params, bars)` tuple — used by `population_test()` to pre-fetch data before parallel backtests
+- **`population_test(symbol, generation, max_population, request_params, bars)`:** Full GA runner — loads generation JSON, runs parallel backtests via `ThreadPoolExecutor`, sorts CSV by fitness, calls `record_fitness_score_average()` and `fitness_evaluation()`. Returns 4-tuple `(fitness_average, top_performers, average_profit, diversity)`. Skips re-running if CSV already exists.
+- **`stock_graph()`:** Convenience wrapper for stock graphing
+- **`crypto_graph()`:** Convenience wrapper for crypto graphing
+- **`get_safe_symbol(symbol)`:** Utility to sanitize symbols for filenames (replaces "/" with "_")
+- **`test_top_dog(symbol, trade_type)`:** Tests the top-performing specimen from the last generation
+- **`get_top_dog(symbol)`:** Extracts the top contender chromosome from the last generation's trial CSV and saves to `top_dog.json`
+- **`get_generation_length(symbol)`:** Counts existing generations for a symbol
+- **`is_market_open()`:** Returns True if current ET time is within regular trading hours (9:30 AM – 4:00 PM ET, Mon-Fri)
+- **`stock_data_handler(data)`:** Async WebSocket handler for real-time paper trading with 15-minute bar aggregation logic
+- **`graph(request_params, bars, symbol)`:** Matplotlib visualization of price + indicators (largely unused currently)
+- **`main()`:** Entry point — checks for `populations/genesis.json` (plural, typo fixed), runs up to 250 generations of GA, collects trial data into a list, passes it to `graph_fitness_performance_by_generation()`. Three action branches: `genetic-test`, `forward-test`, `paper-trade`
+- **Global state:** `barset` (accumulated bar data for paper trading), `thresholds` (hardcoded threshold dict for paper-trade mode)
 
 #### `trade.py`
 - **`get_active_trades(ledger)`:** Scans `trade_ledger` dict for entries with `"status": "active trade"`. Returns dict of active trades + count.
-- **`backtest_trade()`:** Executes a single trade (buy/sell) given a symbol, price, action, timestamp, trade_id, and trade state. Now uses `state.trade_ledger` as a **dict keyed by UUID** instead of a list. Supports multiple concurrent trades via `get_active_trades()` and `config.max_active_trades`. Returns `trade_id` (UUID string) on successful buy.
-- **`get_trade_data()`:** Computes win/loss stats from the ledger
+- **`get_active_orders(client, symbol)`:** Returns the number of open positions via Alpaca TradingClient
+- **`backtest_trade(symbol, current_price, action, timestamp, trade_id, state)`:** Executes a single trade (buy/sell) given a symbol, price, action, timestamp, trade_id, and state. Uses `state.trade_ledger` as a **dict keyed by UUID** instead of a list. Supports multiple concurrent trades via `get_active_trades()` and `config.max_active_trades`. Returns 6-tuple `(trade_ledger, balance, profit, buys_ran, sells_ran, trade_id)`.
+- **`paper_trade(symbol, trade_action, price)`:** Executes live paper trades via Alpaca API with market orders, take-profit, and stop-loss
+- **`compute_signals(request_params, bars, symbol, thresholds)`:** Major function that computes all indicators (via `calculations` module) and produces a fully vectorized DataFrame with trend, RSI, volatility, volume, and trade scores. Returns signal DataFrame.
+- **`execute_trades(df, symbol, state, evaluation_type)`:** Iterates through the signal DataFrame and executes trades based on actions. Supports `backtest` and `paper_trade` evaluation types. Includes SL/TP (stop-loss/take-profit) checks for active trades.
+- **`trade_evaluation(request_params, bars, symbol, thresholds, genetic_test_file, state, evaluation_type)`:** Unified evaluation function that dispatches to `compute_signals()` + `execute_trades()`. Handles both backtest and paper_trade modes.
+- **`stock_evaluation(thresholds, genetic_test_file, symbol, evaluation_type, bars)`:** Convenience wrapper for stock evaluation
+- **`crypto_evaluation(thresholds, genetic_test_file, symbol, evaluation_type, bars)`:** Convenience wrapper for crypto evaluation
+- **`get_trade_data(trade_ledger, balance, profit, buys_ran, sells_ran)`:** Computes win/loss stats from the ledger
 - **`sort_csv_by_fitness(file)`:** Reads CSV, sorts rows by `fitness_score` column descending, overwrites file
-- **`record_trial_run()` / `record_specimen_run()`:** Writes results to CSV (trials.csv or generation-specific CSV). `record_specimen_run()` uses `_specimen_lock` thread lock for thread safety.
-- **`print_trade_summary()`:** Pretty-prints colored backtest results to console
+- **`record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state, file)`:** Writes results to generation-specific CSV. Uses `_specimen_lock` thread lock for thread safety. Uses `flatten_thresholds()` to serialize nested threshold dicts.
+- **`record_trial_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, indicator_thresholds, state)`:** Writes results to cumulative `trials.csv`. Uses `flatten_thresholds()` for nested threshold serialization.
+- **`print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, state)`:** Pretty-prints colored backtest results to console
 - **`flatten_thresholds(d, prefix="")`:** Recursively flattens nested dicts into flat `(key, value)` tuples for CSV columns
 - **`c(text, color, bg=None)`:** ANSI color wrapper supporting 16 foreground colors + 8 background colors with bold
+
+#### `calculations.py`
+- **`calculateVolume(frame, window=20)`:** Volume ratio (current / 20-period average)
+- **`calculateMovingAverages(frame, window=5, ema_fast=10, ema_slow=200)`:** SMA, EMA, CMA, 10/20/50/200 EMAs with previous values
+- **`calculateRSI(frame, period=14)`:** Standard RSI calculation
+- **`calculateMACD(frame, fast=12, slow=26, signal=9)`:** MACD line, signal line, histogram
+- **`calculateBollingerBands(frame, period=20, num_std=2)`:** Upper/middle/lower bands, distance, bandwidth (max/min/avg), SMA position
+- **`calculateATR(frame, period=14)`:** ATR as percentage of price: `(atr / frame.close) * 100`
 
 #### `genetic_testing.py`
 - **`clamp(value, minimum, maximum)`:** Utility to bound a value within a range
 - **`GA_RANGES` dict:** Min/max bounds for each gene (threshold parameter) in the GA
 - **`generate_chromosome()`:** Creates a random specimen (dict of threshold values)
-- **`mutate(child)`:** Randomly mutates genes in a chromosome (~8% mutation chance per gene)
+- **`mutate(child)`:** Randomly mutates genes in a chromosome (~8% mutation chance per gene, checks for number 6 out of 12)
 - **`breed(parent_a, parent_b)`:** Single-point crossover + mutation to produce two children. Accepts lists of dicts, merges them, generates new random IDs for children.
 - **`compute_fitness(win_count, loss_count, total_win_amount, total_loss_amount, total_trades, profit, win_rate)`:** Scores a specimen using bounded, weighted components: 60% tanh-scaled profit, 30% log-scaled profit factor, 10% bounded win rate. All components normalized to -1 to +1 range.
 - **`tournament_select(population, k=3)`:** K-way tournament selection for parent selection
 - **`select_parents(population, num_children)`:** Returns parent pairs using tournament selection, avoiding self-mating
 - **`fitness_evaluation(trial_file, generation, symbol, max_population)`:** Implements elitism (top 10% kept unchanged), loads generation JSON, selects top performers above average fitness, breeds children via tournament selection + crossover + mutation, saves new generation JSON. Returns `(fitness_score_avg, top_performers)`. **Fallback:** if fewer than 20 top performers above average fitness, relaxes threshold to `fitness_score > -10`.
-- **`graph_fitness_performance_by_generation(symbol, trialdata)`:** Creates a 3-subplot matplotlib figure: (1) individual fitness scatter with jitter, (2) average fitness line, (3) average profit line
+- **`graph_fitness_performance_by_generation(symbol, trialdata)`:** Creates a **4-subplot** matplotlib figure: (1) individual fitness scatter with jitter, (2) average fitness line, (3) average profit line, (4) diversity per generation. Output saved to `img/{symbol}.png` instead of `plt.show()`.
 - **`record_fitness_score_average(file, generation)`:** Computes and returns average fitness score and average profit from a CSV file
 - **`population_genesis(max_pop)`:** Generates initial population → saves to `populations/genesis.json`
+- **`measure_diversity(population)`:** Computes average pairwise gene distance as a fraction of range, sampling up to 50 specimens for performance
 
 ---
 
@@ -136,6 +171,10 @@ The backtest evaluates **4 score components** that combine into a final **trade 
 
 **Trade execution:** Only STRONG BUY opens a position. Only STRONG SELL closes a position. BUY/SELL are informational.
 
+**Stop-loss / Take-profit:** Trades auto-close when `close <= stop_loss` or `open >= take_profit` (configurable percentages in `config.py`).
+
+**Slippage:** Buy price uses `current_price * (1 + slippage_pct)`, sell price uses `current_price * (1 - slippage_pct)`.
+
 **New Bollinger Band thresholds:**
 - `bb_approach_upper` (default 80): Scored when price approaches upper band but hasn't touched yet
 - `bb_approach_lower` (default 20): Scored when price approaches lower band but hasn't touched yet
@@ -147,15 +186,15 @@ The backtest evaluates **4 score components** that combine into a final **trade 
 ### How It Works
 
 1. **Genesis:** 200 random specimens (threshold combinations) generated via `population_genesis()` (configurable via `max_population`)
-2. **Evaluation:** Each specimen runs a full backtest → results recorded to CSV with a `fitness_score` column
+2. **Evaluation:** Each specimen runs a full backtest → results recorded to per-generation CSV with a `fitness_score` column
 3. **Selection:** Best specimens (by fitness) are selected for breeding
 4. **Breeding:** `breed()` performs single-point crossover + mutation to create children
-5. **New generation:** Children become the next generation's population, saved to `populations/generations/`
+5. **New generation:** Children become the next generation's population, saved to `populations/generations/{timeframe}-{SYMBOL}/`
 6. **Iteration:** Repeat — each generation should converge toward better threshold combinations
 
 ### Fitness Function (`compute_fitness`)
 
-**New formula (weighted, bounded components):**
+**Formula (weighted, bounded components):**
 
 ```
 fitness = 100.0 * (0.60 * profit_component + 0.30 * pf_component + 0.10 * win_rate_component)
@@ -168,22 +207,28 @@ Where each component is bounded to [-1, +1]:
   profit_factor = gross_wins / gross_losses (capped at 3.0 if no losses)
 ```
 
-**Old formula (commented out):**
-```
-fitness = profit_factor + (win_rate_score * 10) + (trade_score * 5) + profit_score
-Penalty: if profit < 0, fitness *= 0.5
-```
-
 ### GA Parameter Ranges (`GA_RANGES` in genetic_testing.py)
 
 | Gene | Min | Max |
 |------|-----|-----|
+| id | 999999999999999999 | 9999999999999999999 |
 | ret_1d_strong | 0.5 | 5.0 |
 | ret_3d_strong | 0.5 | 5.0 |
 | ret_3d_mild | 0.3 | 3.0 |
 | ret_5d_mild | 0.3 | 3.0 |
 | ema_deviation | 0.5 | 10.0 |
-| rsi_* (various) | 10-80 | context-dependent |
+| rsi_ob_uptrend | 65 | 80 |
+| rsi_bull_uptrend | 45 | 65 |
+| rsi_osc_uptrend | 30 | 50 |
+| rsi_os_uptrend | 20 | 40 |
+| rsi_ob_downtrend | 50 | 70 |
+| rsi_bear_downtrend | 35 | 55 |
+| rsi_osc_downtrend | 20 | 40 |
+| rsi_os_downtrend | 10 | 30 |
+| rsi_ob_range | 60 | 80 |
+| rsi_bull_range | 45 | 65 |
+| rsi_osc_range | 35 | 55 |
+| rsi_os_range | 20 | 40 |
 | bb_touch_upper | 85 | 99 |
 | bb_approach_upper | 70 | 90 |
 | bb_touch_lower | 1 | 15 |
@@ -207,12 +252,18 @@ Penalty: if profit < 0, fitness *= 0.5
 # Activate virtual environment
 source .venv/bin/activate
 
-# Run GA evolution loop (default: stock_symbol "XOM", up to 50 generations)
+# Run GA evolution loop (default: stock_symbol "XOM", up to 250 generations)
 python main.py
 
 # Run GA with specific symbol
-python main.py AAPL
-python main.py "BTC/USD"
+python main.py genetic-test AAPL
+python main.py genetic-test "BTC/USD"
+
+# Run forward-test (tests top specimen from last generation)
+python main.py forward-test AAPL
+
+# Run paper-trade (live WebSocket-based paper trading)
+python main.py paper-trade AAPL
 
 # Run genetic testing functions directly
 python -c "import genetic_testing; genetic_testing.population_genesis(200)"
@@ -221,13 +272,17 @@ python -c "import genetic_testing; genetic_testing.fitness_evaluation()"
 
 ### Current Default Config
 - **Symbol:** XOM (stock)
-- **Timeframe:** 15-minute bars
-- **Date range:** 2026-01-01 to 2026-06-07
-- **Starting balance:** $1,000,000
-- **Shares per trade:** 50 (`shares_purchase_qty`)
+- **Timeframe:** 1-minute bars
+- **Date range:** 2025-10-01 to 2025-12-01
+- **Starting balance:** $2,000
+- **Shares per trade:** 100 (`shares_purchase_qty`)
+- **Risk per trade:** 20% of balance (`risk_per_trade_pct`)
+- **Slippage:** 0.3% (`slippage_pct`)
+- **Take profit:** 2% (`take_profit`)
+- **Stop loss:** 1% (`stop_loss`)
 - **Max concurrent trades:** 10 (`max_active_trades`)
 - **Parallel workers:** 200 (`MAX_THREADS`)
-- **GA max generations:** 50 (`max_generations`)
+- **GA max generations:** 250 (`max_generations`)
 - **GA max population:** 200 (`max_population`)
 - **Elitism:** Top 10% of population kept unchanged each generation
 
@@ -235,13 +290,13 @@ python -c "import genetic_testing; genetic_testing.fitness_evaluation()"
 
 ## Important Notes & Caveats
 
-1. **Two backtest implementations:** The vectorized version (active, lines ~142-311) and the row-by-row version (commented out, lines ~313-361). They produce different results — the commented-out version has slightly different trend logic and uses `state.txid` differently.
+1. **Scoring logic moved to `trade.py`:** The vectorized scoring system was relocated from `main.py` to `trade.py`'s `compute_signals()` function, which uses the `calculations` module for indicator math.
 
-2. **State management:** `config.TradingState()` is created fresh for each specimen via `new_config()`. It's passed through `backtest()` and mutated by `trade.py`. The `TradingState` class now has `sync_to_module()` and `sync_from_module()` methods for pushing/pulling state between modules.
+2. **State management:** `config.TradingState()` is created fresh for each specimen via `new_config()`. It's passed through `trade_evaluation()` and mutated by `trade.py`. The `TradingState` class has `sync_to_module()` and `sync_from_module()` methods for pushing/pulling state between modules.
 
 3. **Thread safety:** `trade.record_specimen_run()` uses a threading lock (`_specimen_lock`) for CSV writes.
 
-4. **Trade ledger is now a dict keyed by UUID** instead of a list. `state.txid` is still a list (appended with trade IDs via `state.txid.append(trade_id)`), but the actual trade state lives in `state.trade_ledger`. The `backtest_trade()` function supports multiple concurrent trades via `get_active_trades()` and `config.max_active_trades`, though the backtest loop still only holds one position at a time via `in_position` flag.
+4. **Trade ledger is a dict keyed by UUID** instead of a list. `state.txid` is still a list (appended with trade IDs via `state.txid.append(trade_id)`), but the actual trade state lives in `state.trade_ledger`. The `backtest_trade()` function supports multiple concurrent trades via `get_active_trades()` and `config.max_active_trades`.
 
 5. **API keys are hardcoded** in `config.py` — not ideal for production but fine for personal use.
 
@@ -251,17 +306,21 @@ python -c "import genetic_testing; genetic_testing.fitness_evaluation()"
 
 8. **GA evolution pipeline:** `population_test()` implements a full evolution loop: load population → parallel backtest → sort by fitness → elitism (top 10%) → tournament selection → crossover + mutation → save new generation. Skips re-running backtests if the trial CSV already exists.
 
-9. **Symbol-specific generation directories:** Each symbol gets its own subdirectory under `populations/generations/{SYMBOL}/` containing generation CSVs and JSON files.
+9. **Symbol-specific generation directories:** Each symbol gets its own subdirectory under `populations/generations/{timeframe}-{SYMBOL}/` (e.g., `15m-GEVO/`, `1m-PLUG/`) containing generation CSVs and JSON files.
 
-10. **Results files:** `trials.csv` has grown to 84,549 rows (41 columns) with extensive GA trial data. Generation data exists for symbol "MMM" (8 generations of trials in `populations/generations/MMM/`).
+10. **Fitness graphs** are saved to `img/{symbol}.png` as 4-subplot PNGs instead of displayed interactively.
 
-11. **Duplicate imports:** `main.py` has duplicate imports for `genetic_testing`, `datetime`, and `sys` (lines 13/19, 4/21, 16/22).
+11. **Duplicate imports:** `main.py` has duplicate imports for `genetic_testing`, `datetime`, and `sys` (lines 13/19, 4/21, 16/22). `config` is also imported twice in `trade.py`.
 
-12. **`OptionHistoricalDataClient`** is imported in `main.py` (line 3) but never used.
+12. **`OptionHistoricalDataClient`** is imported in `main.py` (line 3) and `trade.py` (line 18) but never used.
 
-13. **Trend logic bug fix:** The trend classification in `backtest()` (lines 184-211) uses correct directional conditions: `df['ret_1d'] > 0` for STRONG UPTREND vs STRONG DOWNTREND, `df['ret_3d'] > 0` for UPTREND vs DOWNTREND. The original `trading_signals.md` had a bug where `|ret_3d| >= 2.5%` would trigger both UPTREND and DOWNTREND for negative returns.
+13. **Trend logic:** The trend classification in `compute_signals()` (trade.py lines 551-578) uses correct directional conditions: `df['ret_1d'] > 0` for STRONG UPTREND vs STRONG DOWNTREND, `df['ret_3d'] > 0` for UPTREND vs DOWNTREND.
 
-14. **`population/genesis.json` typo:** `main.py` line 688 checks `os.path.exists('population/genesis.json')` using singular "population" but the actual directory is `populations/` (plural). This means the genesis check always fails and `population_genesis()` is called every run.
+14. **Genesis typo fixed:** `main.py` line 481 now correctly uses `'populations/genesis.json'` (plural).
+
+15. **Paper trading:** The `paper-trade` action uses WebSocket real-time bar data with 15-minute aggregation. Thresholds are hardcoded in `main.py` (lines 550-583). Market hours check (`is_market_open()`) restricts stock trading to 9:30 AM – 4:00 PM ET, Mon-Fri.
+
+16. **Diversity tracking:** `measure_diversity()` computes average pairwise gene distance as a fraction of range, sampled to 50 specimens for performance. This is tracked per generation and plotted in subplot 4 of fitness graphs.
 
 ---
 
