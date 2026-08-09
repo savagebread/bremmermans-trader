@@ -341,6 +341,14 @@ def population_test(symbol, generation, max_population, request_params, bars):
 def get_safe_symbol(symbol):
     return symbol.replace("/", "_")
 
+def get_top_dog_dna(symbol):
+    with open(f'populations/generations/{config.timeframe_file_name}-{symbol}/top_dog.json') as top_dog:
+        #print(top_dog)
+        #print(config.forward_test_sample_4m)
+        top_dog = json.load(top_dog)
+        print(top_dog)
+        return top_dog
+
 def test_top_dog(symbol,trade_type,evaluation_type):
     #print(trade_type)
     safe_symbol = get_safe_symbol(symbol)
@@ -643,10 +651,11 @@ def main():
         wss_client.subscribe_bars(stock_data_handler, symbol)
         print(trade.get_active_orders(trading_client,symbol))
         global thresholds
-        if config.champion == "" or config.champion == {}:
-            print ("Add a champion.")
-            return
-        thresholds = config.champion
+        if thresholds == {}:
+            if config.champion == "" or config.champion == {}:
+                print ("Add a champion.")
+                return
+        thresholds = get_top_dog_dna(safe_symbol)
 
 
         #trade.trade_evaluation(request_params,bars,symbol,thresholds, "",config.new_config(),"paper_trade")

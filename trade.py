@@ -321,15 +321,15 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
     loss_color_val = "bright_red"
     if evaluation_type == "forward-test":
         # Gotta make a print for this specific test. Should include everything below, but in a very brief and summarized version, without ledger, etc. High level view.
-        print(f"\n{box_sep}")
-        print(c("  ┃" + " " * 60 + "┃", "bright_cyan"))
-        print(c("  ┃" + f"  Total Trades: {state.buys_ran + state.sells_ran}  |  P/L: {state.profit:>+12,.4f}  ┃".ljust(62), profit_color))
-        print(c("  ┃" + f"  Buys: {state.buys_ran}  |  Sells: {state.sells_ran}  |  Active: {len(active)}  |  Win Rate: {win_rate:.1f}%  ┃".ljust(62), "bright_white"))
-        print(c("  ┃" + f"  Start Balance: {(state.balance - state.profit):>14,.4f}  |  Curr Balance: {state.balance:>14,.4f}  ┃".ljust(62), "bright_cyan"))
-        print(c("  ┃" + f"  Total P/L: {state.profit:>+14,.4f}  ┃".ljust(62), profit_color))
-        if total_win_amount or total_loss_amount:
-            print(c("  ┃" + f"  Gains: {total_win_amount:>+14,.4f}  |  Losses: {total_loss_amount:>+14,.4f}  ┃".ljust(62), "bright_white"))
-        print(f"{box_bot}\n")
+        #print(f"\n{box_sep}")
+        #print(c("  ┃" + " " * 60 + "┃", "bright_cyan"))
+        #print(c("  ┃" + f"  Total Trades: {state.buys_ran + state.sells_ran}  |  P/L: {state.profit:>+12,.4f}  ┃".ljust(62), profit_color))
+        #print(c("  ┃" + f"  Buys: {state.buys_ran}  |  Sells: {state.sells_ran}  |  Active: {len(active)}  |  Win Rate: {win_rate:.1f}%  ┃".ljust(62), "bright_white"))
+        #print(c("  ┃" + f"  Start Balance: {(state.balance - state.profit):>14,.4f}  |  Curr Balance: {state.balance:>14,.4f}  ┃".ljust(62), "bright_cyan"))
+        #print(c("  ┃" + f"  Total P/L: {state.profit:>+14,.4f}  ┃".ljust(62), profit_color))
+        #if total_win_amount or total_loss_amount:
+        #    print(c("  ┃" + f"  Gains: {total_win_amount:>+14,.4f}  |  Losses: {total_loss_amount:>+14,.4f}  ┃".ljust(62), #"bright_white"))
+        #print(f"{box_bot}\n")
 
         # Append forward-test summary to results file
         import json
@@ -564,6 +564,142 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
         with open(results_file, 'w') as f:
             f.write(json_array + '\n\n')
             f.write(human_text + '\n')
+
+        # Build and write .md file to results/ directory
+        def build_md_content(symbol, thresholds, file_id_name, start_bal, final_balance,
+                             total_periods, total_trades, cum_profit, avg_profit_per_period,
+                             cum_win_amount, cum_loss_amount, best_rec, worst_rec,
+                             best_wr_rec, worst_wr_rec, most_active_rec, least_active_rec,
+                             period_records):
+            md = []
+            md.append("# Forward Test Results\n")
+            md.append(f"**Symbol:** {symbol}  ")
+            md.append(f"**Specimen ID:** {file_id_name}  ")
+            md.append(f"**Start Balance:** ${start_bal:,.2f}  ")
+            md.append(f"**Final Balance:** ${final_balance:,.2f}  ")
+            md.append("")
+            md.append("---")
+            md.append("")
+            md.append("## Initial Indicators")
+            md.append("")
+            md.append("### Returns & Deviation")
+            md.append("| Setting | Value |")
+            md.append("|---------|-------|")
+            md.append(f"| ret_1d_strong | {thresholds.get('ret_1d_strong', 'N/A')} |")
+            md.append(f"| ret_3d_strong | {thresholds.get('ret_3d_strong', 'N/A')} |")
+            md.append(f"| ret_3d_mild | {thresholds.get('ret_3d_mild', 'N/A')} |")
+            md.append(f"| ret_5d_mild | {thresholds.get('ret_5d_mild', 'N/A')} |")
+            md.append(f"| ema_deviation | {thresholds.get('ema_deviation', 'N/A')} |")
+            md.append("")
+            md.append("### RSI")
+            md.append("| Trend | OB | Bull | Osc | OS |")
+            md.append("|-------|-----|------|-----|-----|")
+            md.append(f"| Uptrend | {thresholds.get('rsi_ob_uptrend', 'N/A')} | {thresholds.get('rsi_bull_uptrend', 'N/A')} | {thresholds.get('rsi_osc_uptrend', 'N/A')} | {thresholds.get('rsi_os_uptrend', 'N/A')} |")
+            md.append(f"| Downtrend | {thresholds.get('rsi_ob_downtrend', 'N/A')} | {thresholds.get('rsi_bear_downtrend', 'N/A')} | {thresholds.get('rsi_osc_downtrend', 'N/A')} | {thresholds.get('rsi_os_downtrend', 'N/A')} |")
+            md.append(f"| Range | {thresholds.get('rsi_ob_range', 'N/A')} | {thresholds.get('rsi_bull_range', 'N/A')} | {thresholds.get('rsi_osc_range', 'N/A')} | {thresholds.get('rsi_os_range', 'N/A')} |")
+            md.append("")
+            md.append("### Bollinger Bands")
+            md.append("| Setting | Value |")
+            md.append("|---------|-------|")
+            md.append(f"| touch_upper | {thresholds.get('bb_touch_upper', 'N/A')} |")
+            md.append(f"| approach_upper | {thresholds.get('bb_approach_upper', 'N/A')} |")
+            md.append(f"| touch_lower | {thresholds.get('bb_touch_lower', 'N/A')} |")
+            md.append(f"| approach_lower | {thresholds.get('bb_approach_lower', 'N/A')} |")
+            md.append(f"| bw_squeeze | {thresholds.get('bb_bw_squeeze', 'N/A')} |")
+            md.append(f"| bw_surge | {thresholds.get('bb_bw_surge', 'N/A')} |")
+            md.append("")
+            md.append("### Volume")
+            md.append("| Setting | Value |")
+            md.append("|---------|-------|")
+            md.append(f"| high | {thresholds.get('vol_high', 'N/A')} |")
+            md.append(f"| neutral | {thresholds.get('vol_neutral', 'N/A')} |")
+            md.append("")
+            md.append("### ATR")
+            md.append("| Setting | Value |")
+            md.append("|---------|-------|")
+            md.append(f"| high | {thresholds.get('atr_high', 'N/A')} |")
+            md.append(f"| low | {thresholds.get('atr_low', 'N/A')} |")
+            md.append("")
+            md.append("### Signals")
+            md.append("| Setting | Value |")
+            md.append("|---------|-------|")
+            md.append(f"| strong_buy | {thresholds.get('strong_buy', 'N/A')} |")
+            md.append(f"| buy | {thresholds.get('buy', 'N/A')} |")
+            md.append(f"| strong_sell | {thresholds.get('strong_sell', 'N/A')} |")
+            md.append(f"| sell | {thresholds.get('sell', 'N/A')} |")
+            md.append("")
+            md.append("---")
+            md.append("")
+            md.append("## Period Results")
+            md.append("")
+            md.append("| Period | Trades | Win Rate | P/L | Final Balance |")
+            md.append("|--------|--------|----------|-----|---------------|")
+            if period_records:
+                for rec in period_records:
+                    md.append(f"| {rec['period_name']} | {rec['trades']} | {rec['win_rate']:.1f}% | {rec['profit']:+,.2f} | {rec['balance']:+,.2f} |")
+            else:
+                md.append("| No periods recorded yet | — | — | — | — |")
+            md.append("")
+            md.append("---")
+            md.append("")
+            md.append("## Per-Period Review")
+            md.append("")
+            if best_rec:
+                md.append(f"- **Best P/L:** {best_rec['period_name']} (+{best_rec['profit']:,.2f}, {best_rec['win_rate']:.1f}% WR)")
+            if worst_rec:
+                md.append(f"- **Lowest P/L:** {worst_rec['period_name']} ({worst_rec['profit']:,.2f}, {worst_rec['win_rate']:.1f}% WR)")
+            if best_wr_rec:
+                md.append(f"- **Best Win Rate:** {best_wr_rec['period_name']} ({best_wr_rec['win_rate']:.1f}%)")
+            if worst_wr_rec:
+                md.append(f"- **Worst Win Rate:** {worst_wr_rec['period_name']} ({worst_wr_rec['win_rate']:.1f}%)")
+            if most_active_rec:
+                md.append(f"- **Most Active:** {most_active_rec['period_name']} ({most_active_rec['trades']} trades)")
+            if least_active_rec:
+                md.append(f"- **Least Active:** {least_active_rec['period_name']} ({least_active_rec['trades']} trades)")
+            md.append("")
+            md.append("---")
+            md.append("")
+            md.append("## Summary")
+            md.append("")
+            md.append("| Metric | Value |")
+            md.append("|--------|-------|")
+            md.append(f"| Total Periods | {total_periods} |")
+            md.append(f"| Total Trades | {total_trades:,} |")
+            md.append(f"| Cumulative P/L | {cum_profit:+,.2f} |")
+            md.append(f"| Avg P/L/Period | {avg_profit_per_period:+,.2f} |")
+            md.append(f"| Total Gains | {cum_win_amount:+,.2f} |")
+            md.append(f"| Total Losses | {cum_loss_amount:+,.2f} |")
+            if best_wr_rec:
+                md.append(f"| Best Win Rate | {best_wr_rec['win_rate']:.1f}% ({best_wr_rec['period_name']}) |")
+            if worst_wr_rec:
+                md.append(f"| Worst Win Rate | {worst_wr_rec['win_rate']:.1f}% ({worst_wr_rec['period_name']}) |")
+            md.append(f"| Final Balance | {final_balance:+,.2f} |")
+            md.append("")
+            md.append("---")
+            md.append("")
+            md.append("## Raw Period Data")
+            md.append("")
+            md.append("<details>")
+            md.append("<summary>Click to expand raw JSON data</summary>")
+            md.append("")
+            md.append("```json")
+            md.append(json.dumps(period_records, indent=2))
+            md.append("```")
+            md.append("</details>")
+            md.append("")
+            return '\n'.join(md)
+
+        symbol = state.trade_ledger[next(iter(state.trade_ledger))]["symbol"] if state.trade_ledger else "N/A"
+        safe_symbol = symbol.replace("/", "_")
+        md_file = os.path.join('results', f"{safe_symbol}-{file_id_name}-forward_test_results.md")
+        os.makedirs('results', exist_ok=True)
+        md_content = build_md_content(safe_symbol, thresholds, file_id_name, start_bal, final_balance,
+                                       total_periods, total_trades, cum_profit, avg_profit_per_period,
+                                       cum_win_amount, cum_loss_amount, best_rec, worst_rec,
+                                       best_wr_rec, worst_wr_rec, most_active_rec, least_active_rec,
+                                       period_records)
+        with open(md_file, 'w') as f:
+            f.write(md_content)
 
     elif evaluation_type == "backtest":
         print(f"\n{box_sep}")

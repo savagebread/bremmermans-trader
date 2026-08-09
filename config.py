@@ -44,8 +44,8 @@ forward_test_sample_4m = {
 }
 
 # Date Range
-start_year, start_month, start_day = 2026, 1,1
-end_year, end_month, end_day = 2026, 8, 7
+start_year, start_month, start_day = 2025, 1,1
+end_year, end_month, end_day = 2025, 8, 7
 
 # Trade Settings
 profit_scale = 1000
