@@ -358,7 +358,7 @@ def test_top_dog(symbol,trade_type,evaluation_type):
         #print(config.forward_test_sample_4m)
         top_dog = json.load(top_dog)
         print(top_dog)
-        for key, test_range in config.forward_test_sample_4m.items():
+        for key, test_range in config.test_sample.items():
             #print(key,test_range)
             print(f"Testing {key} {test_range[0][2]}-{test_range[0][1]}-{test_range[0][0]} to {test_range[1][2]}-{test_range[1][1]}-{test_range[1][0]}")
             #print(test_range[0][0], test_range[0][1], test_range[0][2])

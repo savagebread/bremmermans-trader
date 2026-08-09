@@ -43,6 +43,19 @@ forward_test_sample_4m = {
 
 }
 
+# Sample of Forward tests on 4 month runs
+forward_test_sample_1y = {
+    "22-23":[[2022,1,1],[2023,1,1]], # 22-23
+    "23-24":[[2023,1,1],[2024,1,1]], # 23-24
+    "24-25":[[2024,1,1],[2025,1,1]], # 24-25
+    "25-26":[[2025,1,1],[2026,1,1]], # 25-26
+
+
+
+}
+test_sample = forward_test_sample_1y
+
+
 # Date Range
 start_year, start_month, start_day = 2025, 1,1
 end_year, end_month, end_day = 2025, 8, 7
