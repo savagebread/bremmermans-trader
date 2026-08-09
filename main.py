@@ -7,8 +7,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import trade
-import paper_trade
+import asyncio
 import config
+import threading
 import logging
 import genetic_testing
 import os
@@ -31,6 +32,18 @@ main_logger.addHandler(main_fh)
 #state = config.TradingState()
 thresholds = {}
 
+
+last_bar_timestamp = datetime.now(config._UTC)
+
+
+def is_market_open():
+    """Return True if current ET time is within regular trading hours on a weekday."""
+    now_et = datetime.now(config._ETS)
+    if now_et.weekday() >= 5:          # Sat=5, Sun=6
+        return False
+    minutes = now_et.hour * 60 + now_et.minute
+    return config._MORNING <= minutes < config._CLOSING
+
 def parse_args():
     """Parse CLI arguments: python main.py [SYMBOL]"""
     symbol = sys.argv[2] if len(sys.argv) > 2 else config.stock_symbol
@@ -49,7 +62,7 @@ def get_backtest_logger(symbol):
     logger.setLevel(logging.DEBUG)
     # Remove any existing handlers to avoid duplicates on repeated calls
     logger.handlers.clear()
-    now = f'{datetime.now().hour}:{datetime.now().minute}'
+    now = f'{datetime.now(config._UTC).hour}:{datetime.now(config._UTC).minute}'
     safe_symbol = symbol.replace("/", "_")
     filename = f"logs/{safe_symbol}-{now}-{config.start_year}-{config.start_month}-{config.start_day}-{config.end_year}-{config.end_month}-{config.end_day}-backtest.log"
     fh = logging.FileHandler(filename, encoding="utf-8")
@@ -328,18 +341,29 @@ def population_test(symbol, generation, max_population, request_params, bars):
 def get_safe_symbol(symbol):
     return symbol.replace("/", "_")
 
-def test_top_dog(symbol,trade_type):
+def test_top_dog(symbol,trade_type,evaluation_type):
     #print(trade_type)
     safe_symbol = get_safe_symbol(symbol)
     #print(config.timeframe_file_name,safe_symbol)
     with open(f'populations/generations/{config.timeframe_file_name}-{safe_symbol}/top_dog.json') as top_dog:
-
+        #print(top_dog)
+        #print(config.forward_test_sample_4m)
         top_dog = json.load(top_dog)
         print(top_dog)
-        if trade_type == "stocks":
-            trade.stock_evaluation(top_dog,"",symbol,"backtest", None)
-        elif trade_type == "crypto":
-            trade.crypto_evaluation(top_dog,"",symbol,"backtest", None)
+        for key, test_range in config.forward_test_sample_4m.items():
+            #print(key,test_range)
+            print(f"Testing {key} {test_range[0][2]}-{test_range[0][1]}-{test_range[0][0]} to {test_range[1][2]}-{test_range[1][1]}-{test_range[1][0]}")
+            #print(test_range[0][0], test_range[0][1], test_range[0][2])
+            #print(test_range[1][0], test_range[1][1], test_range[1][2])
+            try:
+                if trade_type == "stocks":
+                    trade.stock_evaluation(top_dog,"",symbol,evaluation_type, None,config.timeframe, test_range, key)
+                elif trade_type == "crypto":
+                    trade.crypto_evaluation(top_dog,"",symbol,evaluation_type, None,config.timeframe, test_range, key)
+                print(f"{key} complete.")
+            except Exception as e:
+                print(f"Unable to test {key}: {e}")
+
 
 
 def get_top_dog(symbol):
@@ -393,94 +417,136 @@ def get_generation_length(symbol):
     return gen
 
 
-# ── US equity market hours (NYSE / NASDAQ) ──────────────────────────
-# Regular session: 9:30 AM – 4:00 PM ET, Mon-Fri
-_ETS = ZoneInfo("America/New_York")
-_MORNING = 9 * 60 + 30   # 570  (9:30 AM)
-_CLOSING = 16 * 60       # 960  (4:00 PM)
-_EOD_BAR_CLOSED = False   # tracks whether we already closed the final bar today
+
+
+
+new_interval = False
+bar_lock = asyncio.Lock() # lock candlesticks / bars per interval
 last_bar_timestamp = None
-
-
-def is_market_open():
-    """Return True if current ET time is within regular trading hours on a weekday."""
-    now_et = datetime.now(_ETS)
-    if now_et.weekday() >= 5:          # Sat=5, Sun=6
-        return False
-    minutes = now_et.hour * 60 + now_et.minute
-    return _MORNING <= minutes < _CLOSING
-
-open_price,high,low,close,volume,trade_count,vwap = 0.0,0.0,99999999999.0,0.0,0.0,0.0,0.0
+last_bar_wall_clock = datetime.now(config._UTC) # computer time
+last_bar_interval = -1  # tracks which 15-min interval (0,1,2,3) the last bar belongs to
+open_price,high,close,volume,trade_count,vwap = 0.0,0.0,0.0,0.0,0.0,0.0
+#volume = 0
+#trade_count = 0
+low = float('inf')
 async def stock_data_handler(data):
-    global last_bar_timestamp, high,low,close,volume,trade_count,vwap, barset, open_price
+    global last_bar_timestamp, last_bar_wall_clock, last_bar_interval, high,low,close,volume,trade_count,vwap, barset, open_price, new_interval
     # ── skip data outside market hours (stocks only) ───────────────
 
     symbol, trade_type, action = parse_args()
     # … rest of handler unchanged …
-    open = open_price
     symbol, trade_type, action = parse_args()
-    minute = datetime.now().minute
-    #print(data)
-    #print(data.timestamp)
-    #print(datetime.now().minute)
+    minute = datetime.now(config._UTC).minute
+    print(f'Glorious Response: {data}')
+    print(data.timestamp)
+    print(datetime.now(config._UTC).minute)
+    print("HI from websocket")
     count = 0
+
+    if new_interval:
+    #    print("New interval detected")
+    #    if trade_type == "stocks" and is_market_open():
+    #        trade.stock_evaluation(thresholds,"",symbol,"paper_trade", barset)
+    #    elif trade_type == "crypto":
+    #        trade.crypto_evaluation(thresholds,"",symbol,"paper_trade",barset)
+    #    # ... record bar, reset accumulators, set last_bar_wall_clock ...
+        last_bar_wall_clock = datetime.now(config._UTC)
+        current_interval = data.timestamp.minute // 15
+        #barset = pd.concat([barset, new_row])
+        #print(data)
+        #open_price, high, low, close, volume, trade_count, vwap = new_row['open'], new_row['high'], new_row['low'], new_row['close'], new_row['volume'], new_row['trade_count'], new_row['vwap']
+        volume = 0
+        trade_count = 0
+        #open_price,high,low,close,volume,trade_count,vwap = 0.0,0.0,0.0,0.0,0.0,0.0,0.0
+        high = data.open
+        low = data.low
+        open_price = data.open
+        new_interval = False
+
+
     high = max(high, data.high)
     low = min(low, data.low)
-    close = data.close
+    #close = data.close
     volume += data.volume
     trade_count += data.trade_count
     vwap = data.vwap
-    #print(last_bar_timestamp)
-    if config.timeframe == config.minute_15:
-        if last_bar_timestamp is not None:
-            timethingy = ((datetime.now().minute - last_bar_timestamp.minute) % 15)
-            print(f"timethingy:{timethingy}, {(datetime.now().minute - last_bar_timestamp.minute)}")
+    print(last_bar_timestamp)
+    print(f'New Interval: {new_interval}')
+    print(high,low,close,volume,trade_count,vwap)
+    async with bar_lock:
+        print("hi bar lockinnn")
+        # Accumulate into current bar
+        high = max(high, data.high)
+        low = min(low, data.low)
+        close = data.close
+        volume += data.volume
+        trade_count += data.trade_count
+        vwap = data.vwap
 
-        if last_bar_timestamp is None or datetime.now().minute in [0,15,30,45] or (datetime.now().minute - last_bar_timestamp.minute) % 15 == 0 or (datetime.now().minute - last_bar_timestamp.minute) >= 15:
-            # First data point of a new bar — record open
-            print(barset)
-            open_price = data.open
-            last_bar_timestamp = data.timestamp
+        # Open a new bar when interval changes
+        current_interval = data.timestamp.minute // 15
+        #global thresholds
+        #print(f'New Interval: {new_interval}')
 
-            # take first open price
-            open = data.open
-            print(f"oh shit it's minute {minute}")
-            frame = {
-            'open': open,
-            'high': high,
-            'low': low,
-            'close': close,
-            'volume': volume,
-            'trade_count': trade_count,
-            'vwap': vwap,
-        }
-            idx = pd.MultiIndex.from_tuples([(symbol, data.timestamp)], names=['symbol', 'timestamp'])
-            new_row = pd.DataFrame([frame], index=idx)
-            barset = pd.concat([barset, new_row])
-            #print(data)
-            open,high,low,close,volume,trade_count,vwap = 0.0,0.0,0.0,0.0,0.0,0.0,0.0
-        else:
-            frame = {
-            'open': open,
-            'high': high,
-            'low': low,
-            'close': close,
-            'volume': volume,
-            'trade_count': trade_count,
-            'vwap': vwap,
-        }
-            idx = pd.MultiIndex.from_tuples([(symbol, data.timestamp)], names=['symbol', 'timestamp'])
-            new_row = pd.DataFrame([frame], index=idx)
-            barset = pd.concat([barset, new_row])
-            #print(data)
-            #open,high,low,close,volume,trade_count,vwap = 0.0,0.0,0.0,0.0,0.0,0.0,0.0
-        #print("gonna see if this hoe can trade")
-        global thresholds
-        if trade_type == "stocks" and is_market_open():
-            trade.stock_evaluation(thresholds,"",symbol,"paper_trade", barset)
-        elif trade_type == "crypto":
-            trade.crypto_evaluation(thresholds,"",symbol,"paper_trade",barset)
 
+async def bar_time_check():
+    global last_bar_timestamp, last_bar_wall_clock, last_bar_interval, high,low,close,volume,trade_count, vwap, barset, open_price, new_interval
+    # Module-level
+    print("Checking bar")
+    symbol, trade_type, action = parse_args()
+    #bar_lock = asyncio.Lock()
+    """Every 30s, check if a bar has been open 15+ minutes and close it."""
+    while True:
+        await asyncio.sleep(30)
+        elapsed = (datetime.now(config._UTC) - last_bar_wall_clock).total_seconds()
+        async with bar_lock:
+            print("Bar Lock async")
+            if last_bar_timestamp is None:
+                last_bar_timestamp = datetime.now(config._UTC)
+            print(f"Elapsed: {elapsed}, Last Bar Wall Clock: {last_bar_wall_clock}")
+            print()
+            if elapsed >= 900 or datetime.now().minute in [0,15,30,45] and not elapsed < 60:
+                frame = {}
+                new_row = pd.DataFrame()
+                last_bar_timestamp = datetime.now(config._UTC)
+                print("Exceeded timeframe, recording current bar and starting new bar")
+                # Record the completed bar
+                frame = {
+                    'open': float(open_price),
+                    'high': float(high),
+                    'low': float(low),
+                    'close': float(close),
+                    'volume': float(volume),
+                    'trade_count': float(trade_count),
+                    'vwap': float(vwap),
+                }
+                idx = pd.MultiIndex.from_tuples([(symbol, last_bar_timestamp)],
+                                                names=['symbol', 'timestamp'])
+                new_row = pd.DataFrame([frame], index=idx)
+                print(f'NEW ROW: {new_row}\n\n\n\n{frame}\n\n\n\n')
+                barset = pd.concat([barset, new_row])
+
+                # Analyze Trade efficacy
+                if trade_type == "stocks" and is_market_open():
+                    trade.stock_evaluation(thresholds,"",symbol,"paper_trade", barset, config.timeframe, None)
+                elif trade_type == "crypto":
+                    trade.crypto_evaluation(thresholds,"",symbol,"paper_trade",barset, config.timeframe, None)
+
+                # Reset for the next bar
+                open_price = float(new_row['close'].values[-1])
+                high = float(new_row['close'].values[-1])
+                low = float(new_row['close'].values[-1])
+                close = float(new_row['close'].values[-1])
+                volume = 0
+                trade_count = 0
+                vwap = float(new_row['vwap'].values[-1])
+                last_bar_wall_clock = datetime.now(config._UTC)
+                last_bar_timestamp = last_bar_wall_clock
+                print(barset)
+                new_interval = True
+                new_row = pd.DataFrame() # clear residual rows
+                frame = {}
+                # last_bar_timestamp stays — it's the timestamp to attach to this closed bar
 
 def main():
     trials = []
@@ -524,7 +590,7 @@ def main():
     elif action == "forward-test":
         if not os.path.isfile(f'populations/generations/{config.timeframe_file_name}-{safe_symbol}/top_dog.json'):
             get_top_dog(symbol)
-        test_top_dog(symbol,trade_type)
+        test_top_dog(symbol,trade_type,action)
 
     elif action == "paper-trade":
         print("paypuh trade")
@@ -533,14 +599,18 @@ def main():
         global barset
         bars = ""
         request_params = ""
+
+
+        global last_bar_timestamp, last_bar_wall_clock, last_bar_interval, high,low,close,volume,trade_count,vwap, open_price, new_interval
+
         paper=True #enables paper trading
         if trade_type == "stocks":
             wss_client = StockDataStream(config.api_key, config.secret_key)
             request_params = StockBarsRequest(
                                     symbol_or_symbols=symbol,
                                     timeframe=config.timeframe,
-                                    start=datetime.now() + timedelta(days=-90),
-                                    end=datetime.now()
+                                    start=datetime.now(config._UTC) + timedelta(days=-90),
+                                    end=datetime.now(config._UTC)
                                 )
             bars = stock_client.get_stock_bars(request_params)
             barset = bars.df
@@ -550,17 +620,32 @@ def main():
             request_params = CryptoBarsRequest(
                                     symbol_or_symbols=symbol,
                                     timeframe=config.timeframe,
-                                    start=datetime.now() + timedelta(days=-90),
-                                    end=datetime.now()
+                                    start=datetime.now(config._UTC) + timedelta(days=-90),
+                                    end=datetime.now(config._UTC)
                                 )
             bars = crypto_client.get_crypto_bars(request_params)
             barset = bars.df
-
             wss_client = CryptoDataStream(config.api_key, config.secret_key)
+
+
+        last_bar = barset.tail(1)
+        print(f"LAST BAR: {last_bar}")
+        high = last_bar['close'].values[0]
+        low = last_bar['close'].values[0]
+        close = last_bar['close'].values[0]
+        #volume = last_bar['volume'].values[0]
+        open_price = last_bar['close'].values[0]
+        #trade_count = last_bar['trade_count'].values[0]
+        vwap = last_bar['vwap'].values[0]
+        print(high,low,close,volume,open_price,trade_count)
         trading_client = TradingClient(config.api_key, config.secret_key, paper=paper)
+        new_interval = True
         wss_client.subscribe_bars(stock_data_handler, symbol)
         print(trade.get_active_orders(trading_client,symbol))
         global thresholds
+        if config.champion == "" or config.champion == {}:
+            print ("Add a champion.")
+            return
         thresholds = config.champion
 
 
@@ -572,6 +657,14 @@ def main():
         #    wss_client.run()
 
         #asyncio.run(_run())
+        def _run_timer():
+            print("Running timer")
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            loop.run_until_complete(bar_time_check())
+
+        threading.Thread(target=_run_timer, daemon=True).start()
+        print(f"we also running wss client, {wss_client}")
         wss_client.run()
         #wss_client.subscribe_daily_bars(stock_data_handler,"XRP/USD")
 
@@ -585,5 +678,5 @@ def main():
     # fill rest of max population with random genetics for diversity
 
     #genetic_testing.fitness_evaluation()
-
+    #
 main()

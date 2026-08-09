@@ -1,10 +1,19 @@
 from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
 from copy import deepcopy
 import config as _config_module
-
+from zoneinfo import ZoneInfo
 # Alpaca Trading Config
 api_key = "PKUCNIV3YVVVYBE6FBSNN6YYC3"
 secret_key = "C8Emn9WGYACbJ5HeWN6sULgSsuDRtEGKFs3UXnyfUHBL"
+
+
+# ── US equity market hours (NYSE / NASDAQ) ──────────────────────────
+# Regular session: 9:30 AM – 4:00 PM ET, Mon-Fri
+_ETS = ZoneInfo("America/New_York")
+_UTC = ZoneInfo("UTC")
+_MORNING = 9 * 60 + 30   # 570  (9:30 AM)
+_CLOSING = 16 * 60       # 960  (4:00 PM)
+_EOD_BAR_CLOSED = False   # tracks whether we already closed the final bar today
 
 # Symbols
 trade_for = "stocks"
@@ -14,9 +23,29 @@ crypto_symbol = "ETH/USD"
 sell_triggers = ["SELL", "STRONG SELL"]
 buy_triggers = ["BUY", "STRONG BUY"]
 
+# Sample of Forward tests on 4 month runs
+forward_test_sample_4m = {
+    "Start of 2022":[[2022,1,1],[2022,4,1]], # Start 2022
+    "Mid 2022":[[2022,4,1],[2022,8,1]], # Mid 2022
+    "End 2022":[[2022,8,1],[2023,1,1]], # End 2022
+    "Start 2023":[[2023,1,1],[2023,4,1]], # Start 2023
+    "Mid 2023":[[2023,4,1],[2023,8,1]], # Mid 2023
+    "End 2023":[[2023,8,1],[2024,1,1]], # End 2023
+    "Start 2024":[[2024,1,1],[2024,4,1]], # Start 2024
+    "Mid 2024":[[2024,4,1],[2024,8,1]], # Mid 2024
+    "End 2024":[[2024,8,1],[2025,1,1]], # End 2024
+    # "Start 2025":[[2025,1,1],[2025,4,1]], # Start 2025 - Typically GA trained on this timescale so ignored
+    "Mid 2025":[[2025,4,1],[2025,8,1]], # Mid 2025
+    "End 2025":[[2025,8,1],[2026,1,1]], # End 2025
+    "Start 2026":[[2026,1,1],[2026,4,1]], # Start 2026
+    "Mid 2026":[[2026,4,1],[2026,8,1]], # Mid 2026
+
+
+}
+
 # Date Range
-start_year, start_month, start_day = 2022, 4,1
-end_year, end_month, end_day = 2022, 8, 1
+start_year, start_month, start_day = 2026, 1,1
+end_year, end_month, end_day = 2026, 8, 7
 
 # Trade Settings
 profit_scale = 1000
@@ -25,9 +54,10 @@ shares_purchase_qty = 100
 max_active_trades = 10
 balance = 2000
 slippage_pct = 0.003  # 0.3% slippage (1 tick for most stocks)
-take_profit = 0.02
-stop_loss = 0.01
-
+take_profit = 0.08 #8% for 1 minute, 2% for 15
+stop_loss = 0.08 #8% for 1 minute, 1% for 15
+stop_loss_mult = 2.0    # 2× ATR
+take_profit_mult = 3.0  # 3× ATR
 
 # Timeframes
 month = TimeFrame.Month
@@ -45,7 +75,40 @@ MAX_THREADS=200
 max_generations = 200
 max_population = 200
 
-champion = {}
+champion = {
+    "id": 1262374136972191978,
+    "ret_1d_strong": 0.6,
+    "ret_3d_strong": 2.82,
+    "ret_3d_mild": 2.84,
+    "ret_5d_mild": 0.38,
+    "ema_deviation": 0.54,
+    "rsi_ob_uptrend": 79,
+    "rsi_bull_uptrend": 64,
+    "rsi_osc_uptrend": 44,
+    "rsi_os_uptrend": 25,
+    "rsi_ob_downtrend": 59,
+    "rsi_bear_downtrend": 50,
+    "rsi_osc_downtrend": 24,
+    "rsi_os_downtrend": 13,
+    "rsi_ob_range": 63,
+    "rsi_bull_range": 62,
+    "rsi_osc_range": 37,
+    "rsi_os_range": 39,
+    "bb_touch_upper": 89,
+    "bb_approach_upper": 72,
+    "bb_touch_lower": 1,
+    "bb_approach_lower": 24,
+    "bb_bw_squeeze": -55,
+    "bb_bw_surge": 45,
+    "vol_high": 1.96,
+    "vol_neutral": 0.57,
+    "atr_high": 1.49,
+    "atr_low": 0.86,
+    "strong_buy": 3.81,
+    "buy": 2.94,
+    "strong_sell": -1.51,
+    "sell": -1.56
+}
 
 def new_config():
     state = TradingState()

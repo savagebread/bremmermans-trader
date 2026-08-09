@@ -289,11 +289,11 @@ def graph_fitness_performance_by_generation(symbol, trialdata):
         ax.legend()
         ax.grid(True, alpha=0.3)
 
-    fig.suptitle(symbol, fontsize=16)
+    fig.suptitle(f'{config.timeframe_file_name} - {symbol}', fontsize=16)
     fig.tight_layout()
     #plt.show()
     safe_symbol = symbol.replace("/", "_")
-    plt.savefig(f'img/{safe_symbol}.png')
+    plt.savefig(f'img/{config.timeframe_file_name}-{safe_symbol}.png')
 
 def measure_diversity(population):
     """Average pairwise gene distance as fraction of range."""

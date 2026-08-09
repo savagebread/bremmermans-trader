@@ -30,18 +30,18 @@ def get_active_trades(ledger):
             active_trade_count += 1
     return active_trades, active_trade_count
 
-def backtest_trade(symbol, current_price, action, timestamp, trade_id, state):
+def backtest_trade(symbol, current_price, action, timestamp, trade_id, state, atr_val):
     active_trades, active_trade_total = get_active_trades(state.trade_ledger)
     max_shares = int(state.balance / current_price)
     target_position_value = state.balance * config.risk_per_trade_pct
     shares = min(max_shares, (target_position_value / current_price))
     effective_buy_price = current_price * (1 + config.slippage_pct)
     total_cost = effective_buy_price * shares
-    stop_loss = current_price - (current_price * config.stop_loss)
-    take_profit = current_price + (current_price * config.take_profit)
+    stop_loss = current_price - (atr_val * config.stop_loss_mult)
+    take_profit = current_price + (atr_val * config.take_profit_mult)
     #print(f"Shares u could buy: {shares}")
 
-    if config.max_active_trades > active_trade_total and (action == "BUY" or action == "STRONG BUY"):
+    if config.max_active_trades > active_trade_total and action in config.buy_triggers:
         trade_id = str(uuid.uuid4())
         #purchase_price = effective_buy_price * config.shares_purchase_qty
         if total_cost > state.balance:
@@ -73,7 +73,7 @@ def backtest_trade(symbol, current_price, action, timestamp, trade_id, state):
             state.buys_ran += 1
         return state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id
 
-    if (action == "SELL" or action == "STRONG SELL") and len(active_trades) > 0:
+    if action in config.sell_triggers and len(active_trades) > 0:
         symbol_trade = None
         for tid, t in active_trades.items():
             if t["symbol"] == symbol:
@@ -126,14 +126,15 @@ def get_active_orders(client,symbol):
     #print(len(open_orders))
     return(len(open_orders))
 
-def paper_trade(symbol, trade_action, price):
+def paper_trade(symbol, trade_action, price, atr_val):
     max_shares = int(2000 / price)
     target_position_value = config.balance * config.risk_per_trade_pct
     shares = min(max_shares, (target_position_value / price))
     effective_buy_price = price * (1 + config.slippage_pct)
     total_cost = effective_buy_price * shares
-    stop_loss = price - (price * config.stop_loss)
-    take_profit = price + (price * config.take_profit)
+
+    stop_loss = price - (atr_val * config.stop_loss_mult)
+    take_profit = price + (atr_val * config.take_profit_mult)
     #print(f"Shares u could buy: {shares}")
     paper=True #enables paper trading
     trading_client = TradingClient(config.api_key, config.secret_key, paper=paper)
@@ -308,7 +309,7 @@ def get_trade_data(trade_ledger, balance, profit, buys_ran, sells_ran):
 
     return wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount
 
-def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, state):
+def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, state, evaluation_type, thresholds=None):
     """Pretty-print trade summary at the end of a backtest."""
     sep = c("=" * 64, "bright_cyan")
     thin_sep = c("-" * 64, "cyan")
@@ -318,107 +319,353 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
     profit_color = "bright_green" if state.profit >= 0 else "bright_red"
     gain_color = "bright_green"
     loss_color_val = "bright_red"
+    if evaluation_type == "forward-test":
+        # Gotta make a print for this specific test. Should include everything below, but in a very brief and summarized version, without ledger, etc. High level view.
+        print(f"\n{box_sep}")
+        print(c("  ┃" + " " * 60 + "┃", "bright_cyan"))
+        print(c("  ┃" + f"  Total Trades: {state.buys_ran + state.sells_ran}  |  P/L: {state.profit:>+12,.4f}  ┃".ljust(62), profit_color))
+        print(c("  ┃" + f"  Buys: {state.buys_ran}  |  Sells: {state.sells_ran}  |  Active: {len(active)}  |  Win Rate: {win_rate:.1f}%  ┃".ljust(62), "bright_white"))
+        print(c("  ┃" + f"  Start Balance: {(state.balance - state.profit):>14,.4f}  |  Curr Balance: {state.balance:>14,.4f}  ┃".ljust(62), "bright_cyan"))
+        print(c("  ┃" + f"  Total P/L: {state.profit:>+14,.4f}  ┃".ljust(62), profit_color))
+        if total_win_amount or total_loss_amount:
+            print(c("  ┃" + f"  Gains: {total_win_amount:>+14,.4f}  |  Losses: {total_loss_amount:>+14,.4f}  ┃".ljust(62), "bright_white"))
+        print(f"{box_bot}\n")
 
-    print(f"\n{box_sep}")
-    print(c("  ┃  🚀  B A C K T E S T   C O M P L E T E  🚀  ┃", "bright_yellow"))
-    print(c("  ┃" + " " * 60 + "┃", "bright_cyan"))
-    print(c("  ┃" + f"  Total Trades: {state.buys_ran + state.sells_ran}  |  P/L: {state.profit:>+12,.4f}  ┃".ljust(62), profit_color))
-    print(f"{box_bot}\n")
+        # Append forward-test summary to results file
+        import json
+        import math
+        file_id_name = thresholds.get('id', 'N/A')
+        results_file = f"{file_id_name}-forward_test_results.txt"
+        period_name = getattr(state, 'period_name', 'Unknown Period')
 
-    # --- Overview ---
-    print(c("  ║  TRADE OVERVIEW", "bright_cyan"))
-    print(f"  {mid_sep}")
-    print(f"    {c('Total Buys:', 'bright_white'):>14} {state.buys_ran:<5}")
-    print(f"    {c('Total Sells:', 'bright_white'):>14} {state.sells_ran:<5}")
-    print(f"    {c('Active Trades:', 'bright_white'):>14} {len(active):<5}")
-    print(f"    {c('Win Rate:', 'bright_white'):>14} {win_rate:.1f}%")
+        def _safe_json_val(v):
+            """Replace inf/-inf/NaN with None for JSON compatibility."""
+            if isinstance(v, float) and (math.isinf(v) or math.isnan(v)):
+                return None
+            return v
 
-    # --- Financial Summary ---
-    print(c("\n  ║  FINANCIAL SUMMARY", "bright_cyan"))
-    print(f"  {mid_sep}")
-    print(f"    {c('Starting Balance:', 'bright_white'):>18} {c(f'{state.balance - state.profit:>14,.4f}', 'bright_white')}")
-    print(f"    {c('Current Balance:', 'bright_white'):>18} {c(f'{state.balance:>14,.4f}', 'bright_cyan')}")
-    print(f"    {c('Total P/L:', 'bright_white'):>18} {c(f'{state.profit:>+14,.4f}', profit_color)}")
-    if total_win_amount or total_loss_amount:
-        print(f"    {c('Total Gains:', 'bright_white'):>18} {c(f'{total_win_amount:>+14,.4f}', gain_color)}")
-        print(f"    {c('Total Losses:', 'bright_white'):>18} {c(f'{total_loss_amount:>+14,.4f}', loss_color_val)}")
+        start_bal = state.balance - state.profit
 
-    # --- Wins ---
-    if wins:
-        print(c(f"\n  ║  ✅ WINS ({win_count})", "bright_green"))
-        print(f"  {mid_sep}")
-        for tid, t in wins:
-            buy_p = t["purchase price"]
-            sell_p = t["sell_price"]
-            pr = t["profit"]
-            qty = t["share qty"]
-            total_cost = t["total cost"]
-            buy_ts = t.get("buy_timestamp", "N/A")
-            sell_ts = t.get("sell_timestamp", "N/A")
-            bal = t.get("balance after trade", "N/A")
-            bal_str = f"{bal:>12,.4f}" if isinstance(bal, (int, float)) else str(bal)
-            print(f"    {tid[:8]}...  | {t['symbol']:<8} | {qty} shares | Buy: {c(f'{buy_p:>8.4f}', 'white')}  >  Sell: {c(f'{sell_p:>8.4f}', 'cyan')}  | Total: {c(f'{total_cost:>8.4f}', 'white')}  | {c(f'Buy: {buy_ts}', 'bright_white')}  >  {c(f'Sell: {sell_ts}', 'cyan')}  | {c(f'Profit: {pr:>+9.4f}', 'bright_green')}  | Balance: {c(bal_str, 'bright_cyan')}")
+        # Load existing period records from JSON array at top of file
+        period_records = []
+        has_header = False
+        migrated_stats = None
+        try:
+            if os.path.isfile(results_file):
+                with open(results_file, 'r') as rf:
+                    content = rf.read()
+                if 'Initial Indicators:' in content:
+                    has_header = True
+                # Try to parse JSON array at the very top of the file
+                first_bracket = content.find('[')
+                if first_bracket != -1:
+                    last_bracket = content.rfind(']')
+                    if last_bracket > first_bracket:
+                        try:
+                            period_records = json.loads(content[first_bracket:last_bracket + 1])
+                            if not isinstance(period_records, list):
+                                period_records = []
+                        except (json.JSONDecodeError, ValueError):
+                            period_records = []
+                else:
+                    # Old format: single JSON object (not array) — extract stats for migration
+                    first_brace = content.find('{')
+                    if first_brace != -1:
+                        last_brace = content.rfind('}')
+                        if last_brace > first_brace:
+                            try:
+                                old_stats = json.loads(content[first_brace:last_brace + 1])
+                                if isinstance(old_stats, dict) and 'total_periods' in old_stats:
+                                    migrated_stats = old_stats
+                            except (json.JSONDecodeError, ValueError):
+                                pass
+        except (IOError, OSError):
+            pass
 
-    # --- Losses ---
-    if losses:
-        print(c(f"\n  ║  ❌ LOSSES ({loss_count})", "bright_red"))
-        print(f"  {mid_sep}")
-        for tid, t in losses:
-            buy_p = t["purchase price"]
-            sell_p = t["sell_price"]
-            pr = t["profit"]
-            qty = t["share qty"]
-            total_cost = t["total cost"]
-            buy_ts = t.get("buy_timestamp", "N/A")
-            sell_ts = t.get("sell_timestamp", "N/A")
-            bal = t.get("balance after trade", "N/A")
-            bal_str = f"{bal:>12,.4f}" if isinstance(bal, (int, float)) else str(bal)
-            print(f"    {tid[:8]}...  | {t['symbol']:<8} | {qty} shares | Buy: {c(f'{buy_p:>8.4f}', 'white')}  >  Sell: {c(f'{sell_p:>8.4f}', 'cyan')}  | Total: {c(f'{total_cost:>8.4f}', 'white')}  | {c(f'Buy: {buy_ts}', 'bright_white')}  >  {c(f'Sell: {sell_ts}', 'cyan')}  | {c(f'Profit: {pr:>+9.4f}', 'bright_red')}  | Balance: {c(bal_str, 'bright_cyan')}")
+        # Migrate old format stats into a synthetic record if needed
+        if migrated_stats and not period_records:
+            period_records.append({
+                'period_name': 'Migrated (27 periods)',
+                'trades': migrated_stats.get('total_trades', 0),
+                'buys': 0,
+                'sells': 0,
+                'win_count': 0,
+                'loss_count': 0,
+                'win_rate': 0.0,
+                'profit': migrated_stats.get('cum_profit', 0.0),
+                'balance': start_bal + migrated_stats.get('cum_profit', 0.0),
+                'start_balance': start_bal,
+                'win_amount': 0.0,
+                'loss_amount': 0.0,
+                'active_trades': 0
+            })
 
-    # --- Active Trades ---
-    if active:
-        print(c(f"\n  ║  ⏳ ACTIVE TRADES ({len(active)})", "bright_yellow"))
-        print(f"  {mid_sep}")
-        for tid, t in active:
-            buy_p = t["purchase price"]
-            cur_p = t["price"]
-            unrealized = cur_p - buy_p
-            u_color = "bright_green" if unrealized >= 0 else "bright_red"
-            qty = t["share qty"]
-            total_cost = t["total cost"]
-            buy_ts = t.get("buy_timestamp", "N/A")
-            print(f"    {tid[:8]}...  | {t['symbol']:<8} | {qty} shares | Buy: {c(f'{buy_p:>8.4f}', 'white')}  | Current: {c(f'{cur_p:>8.4f}', 'cyan')}  | Total: {c(f'{total_cost:>8.4f}', 'white')}  | {c(f'Buy: {buy_ts}', 'bright_white')}  | {c(f'Unrealized: {unrealized:>+9.4f}', u_color)}")
+        # Check if this period already exists (dedup/update)
+        existing_idx = None
+        for i, rec in enumerate(period_records):
+            if rec.get('period_name') == period_name:
+                existing_idx = i
+                break
 
-    # --- Ledger Table ---
-    print(c("\n  ║  FULL LEDGER", "bright_cyan"))
-    print(f"  {mid_sep}")
-    hdr = c(f"    {'ID':<18} | {'Symbol':<8} | {'Status':<12} | {'Qty':>5} | {'Total Cost':>10} | {'Buy Price':>9} | {'Sell Price':>10} | {'Buy Date':>12} | {'Sell Date':>12} | {'Profit':>9} | {'Balance':>12}", "bright_white")
-    print(hdr)
-    print(f"    {'-'*18} | {'-'*8} | {'-'*12} | {'-'*5} | {'-'*10} | {'-'*9} | {'-'*10} | {'-'*12} | {'-'*12} | {'-'*9} | {'-'*12}")
-    for tid, t in state.trade_ledger.items():
-        if t["status"] == "SOLD":
-            status_color = "bright_green" if t.get("profit", 0) >= 0 else "bright_red"
+        # Compute per-period stats from trade_ledger
+        period_wins = []
+        period_losses = []
+        for tid, t in state.trade_ledger.items():
+            if t["status"] == "SOLD" and t.get("profit") is not None:
+                (period_wins if t["profit"] >= 0 else period_losses).append((tid, t))
+
+        period_win_count = len(period_wins)
+        period_loss_count = len(period_losses)
+        period_total_trades = period_win_count + period_loss_count
+        period_win_rate = (period_win_count / period_total_trades * 100) if period_total_trades > 0 else 0.0
+        period_win_amount = sum(w[1]["profit"] for w in period_wins)
+        period_loss_amount = sum(l[1]["profit"] for l in period_losses)
+
+        # Build or update this period's record
+        period_record = {
+            'period_name': period_name,
+            'trades': period_total_trades,
+            'buys': state.buys_ran,
+            'sells': state.sells_ran,
+            'win_count': period_win_count,
+            'loss_count': period_loss_count,
+            'win_rate': round(period_win_rate, 1),
+            'profit': round(state.profit, 2),
+            'balance': round(state.balance, 2),
+            'start_balance': round(start_bal, 2),
+            'win_amount': round(period_win_amount, 2),
+            'loss_amount': round(period_loss_amount, 2),
+            'active_trades': len(state.trade_ledger)
+        }
+
+        if existing_idx is not None:
+            period_records[existing_idx] = period_record
         else:
-            status_color = "bright_yellow"
-        has_sell = "sell_price" in t and t["sell_price"] is not None
-        has_profit = "profit" in t and t["profit"] is not None
+            period_records.append(period_record)
 
-        sell_price = f"{t['sell_price']:>9.4f}" if has_sell else "        -"
-        p = f"{t['profit']:>+9.4f}" if has_profit else "        -"
-        p_color = "bright_green" if has_profit and t["profit"] >= 0 else ("bright_red" if has_profit else "bright_white")
-        sp_color = "cyan" if has_sell else "bright_white"
-        buy_p = t["purchase price"]
-        st = f"{t['status']:<12}"
-        qty = t.get("share qty", "N/A")
-        total_cost = f"{t.get('total cost', 0):>10.4f}"
-        buy_ts = str(t.get("buy_timestamp", "N/A"))
-        sell_ts = str(t.get("sell_timestamp", "N/A"))
-        bal = t.get("balance after trade", "N/A")
-        bal_str = f"{bal:>12,.4f}" if isinstance(bal, (int, float)) else str(bal)
-        print(f"    {tid:<18} | {t['symbol']:<8} | {c(st, status_color)} | {str(qty):>5} | {c(total_cost, 'white')} | {c(f'{buy_p:>9.4f}', 'white')} | {c(sell_price, sp_color)} | {c(buy_ts, 'bright_white')} | {c(sell_ts, 'cyan')} | {c(p, p_color)} | {c(bal_str, 'bright_cyan')}")
+        # Compute cumulative aggregates across all periods
+        total_periods = len(period_records)
+        total_trades = sum(r['trades'] for r in period_records)
+        cum_profit = sum(r['profit'] for r in period_records)
+        cum_win_amount = sum(r['win_amount'] for r in period_records)
+        cum_loss_amount = sum(r['loss_amount'] for r in period_records)
+        final_balance = period_records[-1]['balance'] if period_records else start_bal
 
-    print(f"\n{box_sep}\n")
-    print()
+        # Find best/worst by profit
+        best_rec = max(period_records, key=lambda r: r['profit']) if period_records else None
+        worst_rec = min(period_records, key=lambda r: r['profit']) if period_records else None
+
+        # Find best/worst by win rate
+        best_wr_rec = max(period_records, key=lambda r: r['win_rate']) if period_records else None
+        worst_wr_rec = min(period_records, key=lambda r: r['win_rate']) if period_records else None
+
+        # Find most/least active
+        most_active_rec = max(period_records, key=lambda r: r['trades']) if period_records else None
+        least_active_rec = min(period_records, key=lambda r: r['trades']) if period_records else None
+
+        # Average P/L per period
+        avg_profit_per_period = cum_profit / total_periods if total_periods > 0 else 0.0
+
+        # Total gain/loss
+        total_gain = max(0, cum_profit) if cum_win_amount > 0 else cum_win_amount
+        total_loss = min(0, cum_profit) if cum_loss_amount < 0 else cum_loss_amount
+
+        # Build JSON array string
+        json_array = json.dumps(period_records, indent=2)
+
+        # ── Build human-readable output ──
+        lines = []
+
+        # Initial Indicators (first run only)
+        if has_header:
+            # Extract header from existing file
+            try:
+                with open(results_file, 'r') as rf:
+                    existing = rf.read()
+                ib_start = existing.find('Initial Indicators:')
+                if ib_start != -1:
+                    # Find where the JSON array/object starts (end of indicators section)
+                    json_start = existing.find('{', ib_start)
+                    bracket_start = existing.find('[', ib_start)
+                    if json_start != -1 and (bracket_start == -1 or json_start < bracket_start):
+                        # New format: indicators end before JSON array
+                        lines.append(existing[ib_start:json_start])
+                    elif bracket_start != -1:
+                        lines.append(existing[ib_start:bracket_start])
+                    else:
+                        # Old format: extract only the indicator lines (up to "Backtest Results")
+                        bt_start = existing.find('Backtest Results', ib_start)
+                        if bt_start != -1:
+                            lines.append(existing[ib_start:bt_start])
+                        else:
+                            lines.append(existing[ib_start:ib_start + 500])
+            except (IOError, OSError):
+                pass
+        else:
+            lines.append("Initial Indicators:\n")
+            if thresholds:
+                lines.append(f"  id: {thresholds.get('id', 'N/A')}\n")
+                lines.append(f"  ret_1d_strong: {thresholds.get('ret_1d_strong', 'N/A')} | ret_3d_strong: {thresholds.get('ret_3d_strong', 'N/A')} | ret_3d_mild: {thresholds.get('ret_3d_mild', 'N/A')} | ret_5d_mild: {thresholds.get('ret_5d_mild', 'N/A')}\n")
+                lines.append(f"  ema_deviation: {thresholds.get('ema_deviation', 'N/A')}\n")
+                rsi_t = thresholds
+                lines.append(f"  RSI: ob={rsi_t.get('rsi_ob_uptrend', 'N/A')} bull={rsi_t.get('rsi_bull_uptrend', 'N/A')} osc={rsi_t.get('rsi_osc_uptrend', 'N/A')} os={rsi_t.get('rsi_os_uptrend', 'N/A')} (uptrend) | ob={rsi_t.get('rsi_ob_downtrend', 'N/A')} bear={rsi_t.get('rsi_bear_downtrend', 'N/A')} osc={rsi_t.get('rsi_osc_downtrend', 'N/A')} os={rsi_t.get('rsi_os_downtrend', 'N/A')} (downtrend) | ob={rsi_t.get('rsi_ob_range', 'N/A')} bull={rsi_t.get('rsi_bull_range', 'N/A')} osc={rsi_t.get('rsi_osc_range', 'N/A')} os={rsi_t.get('rsi_os_range', 'N/A')} (range)\n")
+                bb_t = thresholds
+                lines.append(f"  Bollinger Bands: touch_upper={bb_t.get('bb_touch_upper', 'N/A')} approach_upper={bb_t.get('bb_approach_upper', 'N/A')} touch_lower={bb_t.get('bb_touch_lower', 'N/A')} approach_lower={bb_t.get('bb_approach_lower', 'N/A')} bw_squeeze={bb_t.get('bb_bw_squeeze', 'N/A')} bw_surge={bb_t.get('bb_bw_surge', 'N/A')}\n")
+                lines.append(f"  Volume: high={thresholds.get('vol_high', 'N/A')} neutral={thresholds.get('vol_neutral', 'N/A')}\n")
+                lines.append(f"  ATR: high={thresholds.get('atr_high', 'N/A')} low={thresholds.get('atr_low', 'N/A')}\n")
+                lines.append(f"  Signals: strong_buy={thresholds.get('strong_buy', 'N/A')} buy={thresholds.get('buy', 'N/A')} strong_sell={thresholds.get('strong_sell', 'N/A')} sell={thresholds.get('sell', 'N/A')}\n")
+
+        # Backtest Results header
+        lines.append(f"\nBacktest Results (Start Balance: {start_bal:,.0f})\n")
+
+        # Table header
+        lines.append(f"{'Period':<22}| {'Trades':>6} | {'Win Rate':>8} | {'P/L':>12} | {'Final Balance':>14}")
+        lines.append(f"{'-'*22}|{'-'*6}|{'-'*8}|{'-'*12}|{'-'*14}")
+
+        # Table rows
+        for rec in period_records:
+            pnl = rec['profit']
+            bal = rec['balance']
+            pnl_str = f"{pnl:>+12,.2f}"
+            bal_str = f"{bal:>+14,.2f}"
+            lines.append(f"{rec['period_name']:<22}| {rec['trades']:>6} | {rec['win_rate']:>6.1f}% | {pnl_str} | {bal_str}")
+
+        # Per-Period Review
+        lines.append("\nPer-Period Review:")
+        if best_rec:
+            lines.append(f"  Best P/L:       {best_rec['period_name']} (+{best_rec['profit']:,.2f}, {best_rec['win_rate']:.1f}% WR)")
+        if worst_rec:
+            lines.append(f"  Lowest P/L:     {worst_rec['period_name']} ({worst_rec['profit']:,.2f}, {worst_rec['win_rate']:.1f}% WR)")
+        if best_wr_rec:
+            lines.append(f"  Best Win Rate:  {best_wr_rec['period_name']} ({best_wr_rec['win_rate']:.1f}%)")
+        if worst_wr_rec:
+            lines.append(f"  Worst Win Rate: {worst_wr_rec['period_name']} ({worst_wr_rec['win_rate']:.1f}%)")
+        if most_active_rec:
+            lines.append(f"  Most Active:    {most_active_rec['period_name']} ({most_active_rec['trades']} trades)")
+        if least_active_rec:
+            lines.append(f"  Least Active:   {least_active_rec['period_name']} ({least_active_rec['trades']} trades)")
+
+        # Summary
+        lines.append("\nSummary:")
+        lines.append(f"  Total Periods:    {total_periods}")
+        lines.append(f"  Total Trades:     {total_trades:,}")
+        lines.append(f"  Cumulative P/L:   {cum_profit:>+12,.2f}")
+        lines.append(f"  Avg P/L/Period:   {avg_profit_per_period:>+12,.2f}")
+        lines.append(f"  Total Gains:      {cum_win_amount:>+12,.2f}")
+        lines.append(f"  Total Losses:     {cum_loss_amount:>+12,.2f}")
+        if best_wr_rec:
+            lines.append(f"  Best Win Rate:    {best_wr_rec['win_rate']:.1f}% ({best_wr_rec['period_name']})")
+        if worst_wr_rec:
+            lines.append(f"  Worst Win Rate:   {worst_wr_rec['win_rate']:.1f}% ({worst_wr_rec['period_name']})")
+        lines.append(f"  Final Balance:    {final_balance:>+14,.2f}")
+
+        # Join and write entire file: JSON array + human-readable
+        human_text = '\n'.join(lines)
+        with open(results_file, 'w') as f:
+            f.write(json_array + '\n\n')
+            f.write(human_text + '\n')
+
+    elif evaluation_type == "backtest":
+        print(f"\n{box_sep}")
+        print(c("  ┃  🚀  B A C K T E S T   C O M P L E T E  🚀  ┃", "bright_yellow"))
+        print(c("  ┃" + " " * 60 + "┃", "bright_cyan"))
+        print(c("  ┃" + f"  Total Trades: {state.buys_ran + state.sells_ran}  |  P/L: {state.profit:>+12,.4f}  ┃".ljust(62), profit_color))
+        print(f"{box_bot}\n")
+
+        # --- Overview ---
+        print(c("  ║  TRADE OVERVIEW", "bright_cyan"))
+        print(f"  {mid_sep}")
+        print(f"    {c('Total Buys:', 'bright_white'):>14} {state.buys_ran:<5}")
+        print(f"    {c('Total Sells:', 'bright_white'):>14} {state.sells_ran:<5}")
+        print(f"    {c('Active Trades:', 'bright_white'):>14} {len(active):<5}")
+        print(f"    {c('Win Rate:', 'bright_white'):>14} {win_rate:.1f}%")
+
+        # --- Financial Summary ---
+        print(c("\n  ║  FINANCIAL SUMMARY", "bright_cyan"))
+        print(f"  {mid_sep}")
+        print(f"    {c('Starting Balance:', 'bright_white'):>18} {c(f'{state.balance - state.profit:>14,.4f}', 'bright_white')}")
+        print(f"    {c('Current Balance:', 'bright_white'):>18} {c(f'{state.balance:>14,.4f}', 'bright_cyan')}")
+        print(f"    {c('Total P/L:', 'bright_white'):>18} {c(f'{state.profit:>+14,.4f}', profit_color)}")
+        if total_win_amount or total_loss_amount:
+            print(f"    {c('Total Gains:', 'bright_white'):>18} {c(f'{total_win_amount:>+14,.4f}', gain_color)}")
+            print(f"    {c('Total Losses:', 'bright_white'):>18} {c(f'{total_loss_amount:>+14,.4f}', loss_color_val)}")
+
+        # --- Wins ---
+        if wins:
+            print(c(f"\n  ║  ✅ WINS ({win_count})", "bright_green"))
+            print(f"  {mid_sep}")
+            for tid, t in wins:
+                buy_p = t["purchase price"]
+                sell_p = t["sell_price"]
+                pr = t["profit"]
+                qty = t["share qty"]
+                total_cost = t["total cost"]
+                buy_ts = t.get("buy_timestamp", "N/A")
+                sell_ts = t.get("sell_timestamp", "N/A")
+                bal = t.get("balance after trade", "N/A")
+                bal_str = f"{bal:>12,.4f}" if isinstance(bal, (int, float)) else str(bal)
+                print(f"    {tid[:8]}...  | {t['symbol']:<8} | {qty} shares | Buy: {c(f'{buy_p:>8.4f}', 'white')}  >  Sell: {c(f'{sell_p:>8.4f}', 'cyan')}  | Total: {c(f'{total_cost:>8.4f}', 'white')}  | {c(f'Buy: {buy_ts}', 'bright_white')}  >  {c(f'Sell: {sell_ts}', 'cyan')}  | {c(f'Profit: {pr:>+9.4f}', 'bright_green')}  | Balance: {c(bal_str, 'bright_cyan')}")
+
+        # --- Losses ---
+        if losses:
+            print(c(f"\n  ║  ❌ LOSSES ({loss_count})", "bright_red"))
+            print(f"  {mid_sep}")
+            for tid, t in losses:
+                buy_p = t["purchase price"]
+                sell_p = t["sell_price"]
+                pr = t["profit"]
+                qty = t["share qty"]
+                total_cost = t["total cost"]
+                buy_ts = t.get("buy_timestamp", "N/A")
+                sell_ts = t.get("sell_timestamp", "N/A")
+                bal = t.get("balance after trade", "N/A")
+                bal_str = f"{bal:>12,.4f}" if isinstance(bal, (int, float)) else str(bal)
+                print(f"    {tid[:8]}...  | {t['symbol']:<8} | {qty} shares | Buy: {c(f'{buy_p:>8.4f}', 'white')}  >  Sell: {c(f'{sell_p:>8.4f}', 'cyan')}  | Total: {c(f'{total_cost:>8.4f}', 'white')}  | {c(f'Buy: {buy_ts}', 'bright_white')}  >  {c(f'Sell: {sell_ts}', 'cyan')}  | {c(f'Profit: {pr:>+9.4f}', 'bright_red')}  | Balance: {c(bal_str, 'bright_cyan')}")
+
+        # --- Active Trades ---
+        if active:
+            print(c(f"\n  ║  ⏳ ACTIVE TRADES ({len(active)})", "bright_yellow"))
+            print(f"  {mid_sep}")
+            for tid, t in active:
+                buy_p = t["purchase price"]
+                cur_p = t["price"]
+                unrealized = cur_p - buy_p
+                u_color = "bright_green" if unrealized >= 0 else "bright_red"
+                qty = t["share qty"]
+                total_cost = t["total cost"]
+                buy_ts = t.get("buy_timestamp", "N/A")
+                print(f"    {tid[:8]}...  | {t['symbol']:<8} | {qty} shares | Buy: {c(f'{buy_p:>8.4f}', 'white')}  | Current: {c(f'{cur_p:>8.4f}', 'cyan')}  | Total: {c(f'{total_cost:>8.4f}', 'white')}  | {c(f'Buy: {buy_ts}', 'bright_white')}  | {c(f'Unrealized: {unrealized:>+9.4f}', u_color)}")
+
+        # --- Ledger Table ---
+        print(c("\n  ║  FULL LEDGER", "bright_cyan"))
+        print(f"  {mid_sep}")
+        hdr = c(f"    {'ID':<18} | {'Symbol':<8} | {'Status':<12} | {'Qty':>5} | {'Total Cost':>10} | {'Buy Price':>9} | {'Sell Price':>10} | {'Buy Date':>12} | {'Sell Date':>12} | {'Profit':>9} | {'Balance':>12}", "bright_white")
+        print(hdr)
+        print(f"    {'-'*18} | {'-'*8} | {'-'*12} | {'-'*5} | {'-'*10} | {'-'*9} | {'-'*10} | {'-'*12} | {'-'*12} | {'-'*9} | {'-'*12}")
+        for tid, t in state.trade_ledger.items():
+            if t["status"] == "SOLD":
+                status_color = "bright_green" if t.get("profit", 0) >= 0 else "bright_red"
+            else:
+                status_color = "bright_yellow"
+            has_sell = "sell_price" in t and t["sell_price"] is not None
+            has_profit = "profit" in t and t["profit"] is not None
+
+            sell_price = f"{t['sell_price']:>9.4f}" if has_sell else "        -"
+            p = f"{t['profit']:>+9.4f}" if has_profit else "        -"
+            p_color = "bright_green" if has_profit and t["profit"] >= 0 else ("bright_red" if has_profit else "bright_white")
+            sp_color = "cyan" if has_sell else "bright_white"
+            buy_p = t["purchase price"]
+            st = f"{t['status']:<12}"
+            qty = t.get("share qty", "N/A")
+            total_cost = f"{t.get('total cost', 0):>10.4f}"
+            buy_ts = str(t.get("buy_timestamp", "N/A"))
+            sell_ts = str(t.get("sell_timestamp", "N/A"))
+            bal = t.get("balance after trade", "N/A")
+            bal_str = f"{bal:>12,.4f}" if isinstance(bal, (int, float)) else str(bal)
+            print(f"    {tid:<18} | {t['symbol']:<8} | {c(st, status_color)} | {str(qty):>5} | {c(total_cost, 'white')} | {c(f'{buy_p:>9.4f}', 'white')} | {c(sell_price, sp_color)} | {c(buy_ts, 'bright_white')} | {c(sell_ts, 'cyan')} | {c(p, p_color)} | {c(bal_str, 'bright_cyan')}")
+
+        print(f"\n{box_sep}\n")
+        print()
 
 def execute_trades(df,symbol,state,evaluation_type):
 
@@ -436,6 +683,7 @@ def execute_trades(df,symbol,state,evaluation_type):
         open = row.open
         close = row.close
         high = row.high
+        atr_val = row.atr
         #print(date, row.action, open)
         # SL/TP check — iterate active trades in-place, zero allocations
         if evaluation_type == "backtest":
@@ -447,40 +695,39 @@ def execute_trades(df,symbol,state,evaluation_type):
                         # Close the trade — removes from txid and ledger
                         if evaluation_type == "backtest":
                             state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, _ = \
-                                trade.backtest_trade(symbol, open, "STRONG SELL", date, tid, state)
+                                trade.backtest_trade(symbol, open, "STRONG SELL", date, tid, state, atr_val)
                         state.txid.remove(tid)
                     elif t["take_profit"] <= open:
                         #print(f'{date} take profit: {tid}, value: {t["take_profit"]}, open: {open}')
                         if evaluation_type == "backtest":
                             state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, _ = \
-                            trade.backtest_trade(symbol, open, "STRONG SELL", date, tid, state)
+                            trade.backtest_trade(symbol, open, "STRONG SELL", date, tid, state, atr_val)
                         state.txid.remove(tid)
 
-        #print(action)
-        if action == "STRONG BUY" or action == "BUY":
+        if action in config.buy_triggers: # BUY or STRONG BUY
             if evaluation_type == "backtest":
-                state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, date, None, state)
+                state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, date, None, state, atr_val)
                 if trade_id is not None:
                     #log_lines.append(f"BUY DETECTED FOR {state.txid}, {state.balance}")
                     state.txid.append(trade_id)
             elif evaluation_type == "paper_trade":
                 print(f"Buy Signal {open}")
-                trade.paper_trade(symbol,"BUY",close)
+                trade.paper_trade(symbol,"BUY",close, atr_val)
             #in_position = True
-        elif (action == "STRONG SELL" or action == "SELL") and len(state.txid) > 0:
+        elif action in config.sell_triggers and len(state.txid) > 0: # SELL or STRONG SELL
             if evaluation_type == "backtest":
-                state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, date, state.txid[0], state)
+                state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, date, state.txid[0], state, atr_val)
             elif evaluation_type == "paper_trade":
                 print(f"Sell Signal {open}")
-                trade.paper_trade(symbol,"SELL",close)
+                trade.paper_trade(symbol,"SELL",close, atr_val)
             state.txid.pop(0)  # ← remove the closed trade from the FIFO queue
 
             #log_lines.append(f"SELL DETECTED FOR {state.txid}, {state.balance}")
             #in_position = False
 
-def compute_signals(request_params,bars,symbol,thresholds):
+def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
     #print("Beginning Trade evaluation")
-
+    #print(f"Thresholds: {thresholds}")
     # Convert BarSet → DataFrame if needed
     if not isinstance(bars, pd.DataFrame):
         bars = bars.df
@@ -686,50 +933,63 @@ def compute_signals(request_params,bars,symbol,thresholds):
     #print()
     #print(f"{thresholds['id']} complete")
     #print("=" * 50)
-    #latest = df.iloc[-1]
-    #print(f"Date: {latest.name}")
-    #print(f"OHLC: O={latest['open']:.4f} H={latest['high']:.4f} L={latest['low']:.4f} C={latest['close']:.4f} | Vol={latest['volume']:.4f}")
-    #print(f"TRADE SCORE: {latest['trade_score']:.2f}")
-    #print(f"TREND SCORE: {latest['trend_score']:.2f}")
-    #print(f"VOLUME SCORE: {latest['volume_score']:.2f}")
-    #print(f"VOLATILITY SCORE: {latest['volatility_score']:.2f}")
-    #print(f"SMA: {latest['sma']:.4f} | EMA: {latest['ema']:.4f} | CMA: {latest['cma']:.4f} | 10 EMA: {latest['ten_ema']:.4f} | 20 EMA: {latest['twenty_ema']:.4f} | 50 EMA: {latest['fifty_ema']:.4f} | 200 EMA: {latest['two_hundred_ema']:.4f}")
-    #print(f"BB:  U={latest['bb_upper']:.4f} M={latest['bb_middle']:.4f} L={latest['bb_lower']:.4f}")
-    #print(f"TREND MOVEMENT: {latest['position']}")
-    #print(f"RSI: {latest['rsi']:.2f}")
-    #print(f"MACD: {latest['macd']:.4f} | Signal: {latest['macd_signal']:.4f} | Hist: {latest['macd_hist']:.4f}")
-    #print(f"ATR: {latest['atr']:.4f}")
-    #print(f"VOLUME: {latest['volume']:.4f}")
-    #print(f"Action to Take: {latest['action']}")
+
+    latest = df.iloc[-1]
+    if evaluation_type == 'paper-trade':
+        print(f"Date: {latest.name}")
+        print(f"OHLC: O={latest['open']:.4f} H={latest['high']:.4f} L={latest['low']:.4f} C={latest['close']:.4f} | Vol={latest['volume']:.4f}")
+        print(f"TRADE SCORE: {latest['trade_score']:.2f}")
+        print(f"TREND SCORE: {latest['trend_score']:.2f}")
+        print(f"VOLUME SCORE: {latest['volume_score']:.2f}")
+        print(f"VOLATILITY SCORE: {latest['volatility_score']:.2f}")
+        print(f"SMA: {latest['sma']:.4f} | EMA: {latest['ema']:.4f} | CMA: {latest['cma']:.4f} | 10 EMA: {latest['ten_ema']:.4f} | 20 EMA: {latest['twenty_ema']:.4f} | 50 EMA: {latest['fifty_ema']:.4f} | 200 EMA: {latest['two_hundred_ema']:.4f}")
+        print(f"BB:  U={latest['bb_upper']:.4f} M={latest['bb_middle']:.4f} L={latest['bb_lower']:.4f}")
+        print(f"TREND MOVEMENT: {latest['position']}")
+        print(f"RSI: {latest['rsi']:.2f}")
+        print(f"MACD: {latest['macd']:.4f} | Signal: {latest['macd_signal']:.4f} | Hist: {latest['macd_hist']:.4f}")
+        print(f"ATR: {latest['atr']:.4f}")
+        print(f"VOLUME: {latest['volume']:.4f}")
+        print(f"Action to Take: {latest['action']}")
     return df
 
-def stock_evaluation(thresholds,genetic_test_file,symbol,evaluation_type,bars):
+def stock_evaluation(thresholds,genetic_test_file,symbol,evaluation_type,bars, timeframe, evaluation_range, period_name="Unknown Period"):
     #### SYMBOL ####
     dailyValues = {"time":[],}
     print(config.timeframe)
+    start_year, start_month, start_day = config.start_year, config.start_month, config.start_day
+    end_year, end_month, end_day = config.end_year, config.end_month, config.end_day
+    if evaluation_range is not None:
+        start_year, start_month, start_day = evaluation_range[0][0], evaluation_range[0][1], evaluation_range[0][2]
+        end_year, end_month, end_day = evaluation_range[1][0], evaluation_range[1][1], evaluation_range[1][2]
     request_params = StockBarsRequest(
                             symbol_or_symbols=[symbol],
                             timeframe=config.timeframe,
-                            start=datetime(config.start_year, config.start_month, config.start_day),
-                            end=datetime(config.end_year, config.end_month, config.end_day)
+                            start=datetime(start_year, start_month, start_day),
+                            end=datetime(end_year, end_month, end_day)
                      )
     state = config.new_config()
+    state.period_name = period_name
     if bars is None:
         bars = stock_client.get_stock_bars(request_params)
     # convert to dataframe
     trade.trade_evaluation(request_params, bars, symbol, thresholds, genetic_test_file,state,evaluation_type)
 
-def crypto_evaluation(thresholds,genetic_test_file,symbol,evaluation_type,bars):
+def crypto_evaluation(thresholds,genetic_test_file,symbol,evaluation_type,bars, timeframe, evaluation_range, period_name="Unknown Period"):
     #### SYMBOL ####
     dailyValues = {"time":[],}
-
+    start_year, start_month, start_day = config.start_year, config.start_month, config.start_day
+    end_year, end_month, end_day = config.end_year, config.end_month, config.end_day
+    if evaluation_range is not None:
+        start_year, start_month, start_day = evaluation_range[0][0], evaluation_range[0][1], evaluation_range[0][2]
+        end_year, end_month, end_day = evaluation_range[1][0], evaluation_range[1][1], evaluation_range[1][2]
     request_params = CryptoBarsRequest(
                             symbol_or_symbols=[symbol],
                             timeframe=config.timeframe,
-                            start=datetime(config.start_year, config.start_month, config.start_day),
-                            end=datetime(config.end_year, config.end_month, config.end_day)
+                            start=datetime(start_year, start_month, start_day),
+                            end=datetime(end_year, end_month, end_day)
                      )
     state = config.new_config()
+    state.period_name = period_name
     if bars is None:
         bars = crypto_client.get_crypto_bars(request_params)
 
@@ -739,24 +999,25 @@ def crypto_evaluation(thresholds,genetic_test_file,symbol,evaluation_type,bars):
 # evaluation type such as backtest and paper_trade
 def trade_evaluation(request_params, bars, symbol, thresholds, genetic_test_file, state, evaluation_type):
     #print("yo - trade eval")
-    df = compute_signals(request_params,bars,symbol,thresholds)
+    df = compute_signals(request_params,bars,symbol,thresholds, evaluation_type)
     if evaluation_type == "paper_trade":
         #print("we paper trading gang")
         #print(df.tail(1))
         execute_trades(df.tail(1),symbol,state,"paper_trade")
-    elif evaluation_type == "backtest":
+    elif evaluation_type == "backtest" or evaluation_type == "forward-test":
         #print("we backtesting gang")
         execute_trades(df,symbol,state,"backtest")
+    #elif evaluation_type == "forward-test":
     else:
         print(f"Evaluation type not found: {evaluation_type}")
     if len(state.trade_ledger) > 0:
-        if evaluation_type == "backtest":
+        if evaluation_type == "backtest" or evaluation_type == "forward-test":
             wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount = trade.get_trade_data(state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran)
             #trade.record_trial_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state)
             if genetic_test_file != "":
                 trade.record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state, genetic_test_file)
             else:
-                trade.print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, state)
+                trade.print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, state, evaluation_type, thresholds)
                 #elif evaluation_type == "paper_trade":
             #print()
             #trade here
