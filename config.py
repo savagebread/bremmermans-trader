@@ -69,8 +69,8 @@ balance = 2000
 slippage_pct = 0.003  # 0.3% slippage (1 tick for most stocks)
 take_profit = 0.08 #8% for 1 minute, 2% for 15
 stop_loss = 0.08 #8% for 1 minute, 1% for 15
-stop_loss_mult = 2.0    # 2× ATR
-take_profit_mult = 3.0  # 3× ATR
+stop_loss_mult = 1.3    # 2× ATR
+take_profit_mult = 1.5  # 3× ATR
 
 # Risk-free rate for Sharpe/Sortino/Calmar ratios (annualized)
 risk_free_rate = 0.0

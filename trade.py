@@ -7,6 +7,7 @@ import numpy as np
 import threading
 import genetic_testing
 import calculations
+import drawdown
 from alpaca.data.live import CryptoDataStream
 import config
 from alpaca.trading.client import TradingClient
@@ -99,6 +100,7 @@ def backtest_trade(symbol, current_price, action, sell_trigger, timestamp, trade
         state.trade_ledger[trade_id]["action"] = "SELL"
         state.trade_ledger[trade_id]["sell_timestamp"] = timestamp
         state.trade_ledger[trade_id]["profit"] = float(trade_profit)
+        state.trade_ledger[trade_id]["sell_trigger"] = sell_trigger
         state.trade_ledger[trade_id]["sell_price"] = effective_sell_price
 
         state.trade_ledger[trade_id].update({
@@ -242,7 +244,8 @@ def record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, t
     # Base trading stats columns
     header = ['id','symbol', 'profit', 'total_trades',
             'buys_ran', 'sells_ran', 'wins',
-            'losses', 'win_rate', 'active_trades' ,'total_win_amount', 'total_loss_amount', 'fitness_score']
+            'losses', 'win_rate', 'active_trades' ,'total_win_amount', 'total_loss_amount', 'fitness_score',
+            'max_dd_usd', 'max_dd_pct', 'calmar_ratio', 'sortino_ratio', 'sharpe_ratio']
 
     # Append all indicator threshold keys as additional CSV columns
     header.extend([k for k, v in flat])
@@ -251,7 +254,9 @@ def record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, t
 
     fitness_score = genetic_testing.compute_fitness(win_count,loss_count,total_win_amount,total_loss_amount, total_trades,state.profit,win_rate)
     # Base trading stats values
-    data = (thresholds['id'], symbol, state.profit, total_trades, state.buys_ran, state.sells_ran, win_count, loss_count, win_rate, len(active), total_win_amount, total_loss_amount,fitness_score)
+    dd = state.drawdown if state.drawdown else {}
+    data = (thresholds['id'], symbol, state.profit, total_trades, state.buys_ran, state.sells_ran, win_count, loss_count, win_rate, len(active), total_win_amount, total_loss_amount, fitness_score,
+            dd.get('max_dd_usd', 0), dd.get('max_dd_pct', 0), dd.get('calmar_ratio', 0), dd.get('sortino_ratio', 0), dd.get('sharpe_ratio', 0))
 
     # Append all indicator threshold values to match the header columns
     data += tuple(v for k, v in flat)
@@ -310,7 +315,7 @@ def get_trade_data(trade_ledger, balance, profit, buys_ran, sells_ran):
 
     return wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount
 
-def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, state, evaluation_type, thresholds=None):
+def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, state, evaluation_type, thresholds=None, dd_metrics=None):
     """Pretty-print trade summary at the end of a backtest."""
     sep = c("=" * 64, "bright_cyan")
     thin_sep = c("-" * 64, "cyan")
@@ -336,7 +341,7 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
         import json
         import math
         file_id_name = thresholds.get('id', 'N/A')
-        results_file = f"{file_id_name}-forward_test_results.txt"
+        results_file = f"results/{file_id_name}-forward_test_results.txt"
         period_name = getattr(state, 'period_name', 'Unknown Period')
 
         def _safe_json_val(v):
@@ -436,6 +441,7 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
         period_loss_amount = sum(l[1]["profit"] for l in period_losses)
 
         # Build or update this period's record
+        dd = state.drawdown if state.drawdown else {}
         period_record = {
             'period_name': period_name,
             'trades': period_total_trades,
@@ -449,7 +455,17 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
             'start_balance': round(start_bal, 2),
             'win_amount': round(period_win_amount, 2),
             'loss_amount': round(period_loss_amount, 2),
-            'active_trades': len(state.trade_ledger)
+            'active_trades': len(state.trade_ledger),
+            'max_dd_usd': dd.get('max_dd_usd', 0.0),
+            'max_dd_pct': dd.get('max_dd_pct', 0.0),
+            'calmar_ratio': dd.get('calmar_ratio', 0.0),
+            'sortino_ratio': dd.get('sortino_ratio', 0.0),
+            'sharpe_ratio': dd.get('sharpe_ratio', 0.0),
+            'var_95': dd.get('var_95', 0.0),
+            'var_99': dd.get('var_99', 0.0),
+            'ulcer_index': dd.get('ulcer_index', 0.0),
+            'start_balance_dd': dd.get('start_balance', start_bal),
+            'end_balance_dd': dd.get('end_balance', state.balance),
         }
 
         if existing_idx is not None:
@@ -542,16 +558,15 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
         lines.append(f"\nBacktest Results (Start Balance: {start_bal:,.0f})\n")
 
         # Table header
-        lines.append(f"{'Period':<22}| {'Trades':>6} | {'Win Rate':>8} | {'P/L':>12} | {'Final Balance':>14}")
-        lines.append(f"{'-'*22}|{'-'*6}|{'-'*8}|{'-'*12}|{'-'*14}")
+        lines.append(f"{'Period':<22}| {'Trades':>6} | {'Win Rate':>8} | {'P/L':>12} | {'Max DD($)':>10} | {'Max DD(%)':>10} | {'Calmar':>8}")
+        lines.append(f"{'-'*22}|{'-'*6}|{'-'*8}|{'-'*12}|{'-'*10}|{'-'*10}|{'-'*8}")
 
         # Table rows
         for rec in period_records:
-            pnl = rec['profit']
-            bal = rec['balance']
-            pnl_str = f"{pnl:>+12,.2f}"
-            bal_str = f"{bal:>+14,.2f}"
-            lines.append(f"{rec['period_name']:<22}| {rec['trades']:>6} | {rec['win_rate']:>6.1f}% | {pnl_str} | {bal_str}")
+            dd_usd = rec.get('max_dd_usd', 0)
+            dd_pct = rec.get('max_dd_pct', 0)
+            calmar = rec.get('calmar_ratio', 0)
+            lines.append(f"{rec['period_name']:<22}| {rec['trades']:>6} | {rec['win_rate']:>6.1f}% | {rec['profit']:>+12,.2f} | {dd_usd:>+10,.2f} | {dd_pct:>+9.2f}% | {calmar:>8.4f}")
 
         # Per-Period Review
         lines.append("\nPer-Period Review:")
@@ -581,6 +596,22 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
         if worst_wr_rec:
             lines.append(f"  Worst Win Rate:   {worst_wr_rec['win_rate']:.1f}% ({worst_wr_rec['period_name']})")
         lines.append(f"  Final Balance:    {final_balance:>+14,.2f}")
+
+        # Aggregate Drawdown Analysis
+        if period_records and any(r.get('max_dd_usd', 0) > 0 for r in period_records):
+            lines.append("\nDrawdown Analysis (aggregate across periods):")
+            agg_max_dd_usd = max(r.get('max_dd_usd', 0) for r in period_records)
+            agg_max_dd_pct = max(r.get('max_dd_pct', 0) for r in period_records)
+            avg_dd_pct = np.mean([r.get('max_dd_pct', 0) for r in period_records])
+            best_calmar = max(r.get('calmar_ratio', 0) for r in period_records)
+            avg_sharpe = np.mean([r.get('sharpe_ratio', 0) for r in period_records])
+            avg_sortino = np.mean([r.get('sortino_ratio', 0) for r in period_records])
+            lines.append(f"  Max DD ($):     ${agg_max_dd_usd:>12,.2f}")
+            lines.append(f"  Max DD (%):        {agg_max_dd_pct:>10.2f}%")
+            lines.append(f"  Avg DD (%):        {avg_dd_pct:>10.2f}%")
+            lines.append(f"  Best Calmar:        {best_calmar:>10.4f}")
+            lines.append(f"  Avg Sharpe:         {avg_sharpe:>10.4f}")
+            lines.append(f"  Avg Sortino:        {avg_sortino:>10.4f}")
 
         # Trade Ledger — use accumulated all_trades from JSON
         lines.append("\nFull Trade Ledger:")
@@ -621,10 +652,10 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
 
         # Build and write .md file to results/ directory
         def build_md_content(symbol, thresholds, file_id_name, start_bal, final_balance,
-                              total_periods, total_trades, cum_profit, avg_profit_per_period,
-                              cum_win_amount, cum_loss_amount, best_rec, worst_rec,
-                              best_wr_rec, worst_wr_rec, most_active_rec, least_active_rec,
-                              period_records, trade_ledger=None):
+                               total_periods, total_trades, cum_profit, avg_profit_per_period,
+                               cum_win_amount, cum_loss_amount, best_rec, worst_rec,
+                               best_wr_rec, worst_wr_rec, most_active_rec, least_active_rec,
+                               period_records, trade_ledger=None, dd_metrics=None):
             md = []
             md.append("# Forward Test Results\n")
             md.append(f"**Symbol:** {symbol}  ")
@@ -686,13 +717,13 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
             md.append("")
             md.append("## Period Results")
             md.append("")
-            md.append("| Period | Trades | Win Rate | P/L | Final Balance |")
-            md.append("|--------|--------|----------|-----|---------------|")
+            md.append("| Period | Trades | Win Rate | P/L | Max DD($) | Max DD(%) | Calmar |")
+            md.append("|--------|--------|----------|-----|-----------|-----------|--------|")
             if period_records:
                 for rec in period_records:
-                    md.append(f"| {rec['period_name']} | {rec['trades']} | {rec['win_rate']:.1f}% | {rec['profit']:+,.2f} | {rec['balance']:+,.2f} |")
+                    md.append(f"| {rec['period_name']} | {rec['trades']} | {rec['win_rate']:.1f}% | {rec['profit']:+,.2f} | {rec.get('max_dd_usd', 0):+.2f} | {rec.get('max_dd_pct', 0):.2f}% | {rec.get('calmar_ratio', 0):.4f} |")
             else:
-                md.append("| No periods recorded yet | — | — | — | — |")
+                md.append("| No periods recorded yet | — | — | — | — | — | — |")
             md.append("")
             md.append("---")
             md.append("")
@@ -729,6 +760,29 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
                 md.append(f"| Worst Win Rate | {worst_wr_rec['win_rate']:.1f}% ({worst_wr_rec['period_name']}) |")
             md.append(f"| Final Balance | {final_balance:+,.2f} |")
             md.append("")
+
+            # Aggregate Drawdown Analysis
+            if period_records and any(r.get('max_dd_usd', 0) > 0 for r in period_records):
+                md.append("---")
+                md.append("")
+                md.append("## Aggregate Drawdown Analysis")
+                md.append("")
+                agg_max_dd_usd = max(r.get('max_dd_usd', 0) for r in period_records)
+                agg_max_dd_pct = max(r.get('max_dd_pct', 0) for r in period_records)
+                avg_dd_pct = float(np.mean([r.get('max_dd_pct', 0) for r in period_records]))
+                best_calmar = max(r.get('calmar_ratio', 0) for r in period_records)
+                avg_sharpe = float(np.mean([r.get('sharpe_ratio', 0) for r in period_records]))
+                avg_sortino = float(np.mean([r.get('sortino_ratio', 0) for r in period_records]))
+                md.append("| Metric | Value |")
+                md.append("|--------|-------|")
+                md.append(f"| Max Drawdown ($) | {agg_max_dd_usd:,.2f} |")
+                md.append(f"| Max Drawdown (%) | {agg_max_dd_pct:.2f}% |")
+                md.append(f"| Avg Drawdown (%) | {avg_dd_pct:.2f}% |")
+                md.append(f"| Best Calmar Ratio | {best_calmar:.4f} |")
+                md.append(f"| Avg Sharpe Ratio | {avg_sharpe:.4f} |")
+                md.append(f"| Avg Sortino Ratio | {avg_sortino:.4f} |")
+                md.append("")
+
             md.append("---")
             md.append("")
             md.append("## Trade Ledger")
@@ -780,10 +834,10 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
         md_file = os.path.join('results', f"{safe_symbol}-{file_id_name}-forward_test_results.md")
         os.makedirs('results', exist_ok=True)
         md_content = build_md_content(safe_symbol, thresholds, file_id_name, start_bal, final_balance,
-                                       total_periods, total_trades, cum_profit, avg_profit_per_period,
-                                       cum_win_amount, cum_loss_amount, best_rec, worst_rec,
-                                       best_wr_rec, worst_wr_rec, most_active_rec, least_active_rec,
-                                       period_records, state.trade_ledger)
+                                        total_periods, total_trades, cum_profit, avg_profit_per_period,
+                                        cum_win_amount, cum_loss_amount, best_rec, worst_rec,
+                                        best_wr_rec, worst_wr_rec, most_active_rec, least_active_rec,
+                                        period_records, state.trade_ledger, state.drawdown)
         with open(md_file, 'w') as f:
             f.write(md_content)
 
@@ -811,6 +865,31 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
         if total_win_amount or total_loss_amount:
             print(f"    {c('Total Gains:', 'bright_white'):>18} {c(f'{total_win_amount:>+14,.4f}', gain_color)}")
             print(f"    {c('Total Losses:', 'bright_white'):>18} {c(f'{total_loss_amount:>+14,.4f}', loss_color_val)}")
+
+        # --- Risk Metrics (Drawdown) ---
+        if dd_metrics and dd_metrics.get('num_bars', 0) > 0:
+            print(c("\n  ║  RISK METRICS", "bright_cyan"))
+            print(f"  {mid_sep}")
+            max_dd_usd = dd_metrics.get('max_dd_usd', 0)
+            max_dd_pct = dd_metrics.get('max_dd_pct', 0)
+            max_dd_dur = dd_metrics.get('max_dd_duration_bars', 0)
+            calmar = dd_metrics.get('calmar_ratio', 0)
+            sortino = dd_metrics.get('sortino_ratio', 0)
+            sharpe = dd_metrics.get('sharpe_ratio', 0)
+            var_95 = dd_metrics.get('var_95', 0)
+            var_99 = dd_metrics.get('var_99', 0)
+            ulcer = dd_metrics.get('ulcer_index', 0)
+            dd_color = "bright_red" if max_dd_usd > 0 else "bright_white"
+            ratio_color = "bright_green" if sharpe > 0 else "bright_red"
+            print(f"    {c('Max Drawdown ($):', 'bright_white'):>18} {c(f'${max_dd_usd:>12,.2f}', dd_color)}")
+            print(f"    {c('Max Drawdown (%):', 'bright_white'):>18} {c(f'{max_dd_pct:>10.2f}%', dd_color)}")
+            print(f"    {c('Max DD Duration:', 'bright_white'):>18} {c(f'{max_dd_dur:>10} bars', 'bright_white')}")
+            print(f"    {c('Calmar Ratio:', 'bright_white'):>18} {c(f'{calmar:>10.4f}', ratio_color)}")
+            print(f"    {c('Sortino Ratio:', 'bright_white'):>18} {c(f'{sortino:>10.4f}', ratio_color)}")
+            print(f"    {c('Sharpe Ratio:', 'bright_white'):>18} {c(f'{sharpe:>10.4f}', ratio_color)}")
+            print(f"    {c('VaR (95%):', 'bright_white'):>18} {c(f'{var_95:>10.2f}%', 'bright_white')}")
+            print(f"    {c('VaR (99%):', 'bright_white'):>18} {c(f'{var_99:>10.2f}%', 'bright_white')}")
+            print(f"    {c('Ulcer Index:', 'bright_white'):>18} {c(f'{ulcer:>10.4f}', 'bright_white')}")
 
         # --- Wins ---
         if wins:
@@ -913,14 +992,14 @@ def execute_trades(df,symbol,state,evaluation_type):
                 if tid in state.trade_ledger:
                     t = state.trade_ledger[tid]
                     if t["stop_loss"] >= close: # stop loss trigger
-                        #print(f'{date} stop loss: {tid}, value: {t["stop_loss"]}, open: {open}')
+                        print(f'{date} stop loss: {tid}, value: {t["stop_loss"]}, close: {close}')
                         # Close the trade — removes from txid and ledger
                         if evaluation_type == "backtest":
                             state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, _ = \
                                 trade.backtest_trade(symbol, open, "STRONG SELL", "STOP LOSS", date, tid, state, atr_val)
                         state.txid.remove(tid)
                     elif t["take_profit"] <= open: # take profit trigger
-                        #print(f'{date} take profit: {tid}, value: {t["take_profit"]}, open: {open}')
+                        print(f'{date} take profit: {tid}, value: {t["take_profit"]}, open: {open}')
                         if evaluation_type == "backtest":
                             state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, _ = \
                             trade.backtest_trade(symbol, open, "STRONG SELL", "TAKE PROFIT", date, tid, state, atr_val)
@@ -946,6 +1025,8 @@ def execute_trades(df,symbol,state,evaluation_type):
 
             #log_lines.append(f"SELL DETECTED FOR {state.txid}, {state.balance}")
             #in_position = False
+
+        state.equity_curve.append((ts, state.balance))
 
 def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
     #print("Beginning Trade evaluation")
@@ -1229,6 +1310,15 @@ def trade_evaluation(request_params, bars, symbol, thresholds, genetic_test_file
     elif evaluation_type == "backtest" or evaluation_type == "forward-test":
         #print("we backtesting gang")
         execute_trades(df,symbol,state,"backtest")
+
+        # Compute drawdown metrics from equity curve
+        if state.equity_curve and evaluation_type in ("backtest", "forward-test"):
+            timestamps = [p[0] for p in state.equity_curve]
+            balances = [p[1] for p in state.equity_curve]
+            equity_data = drawdown.compute_equity_curve(timestamps, balances)
+            state.drawdown = drawdown.compute_drawdown_metrics(
+                equity_data, timeframe=str(config.timeframe), risk_free_rate=config.risk_free_rate
+            )
     #elif evaluation_type == "forward-test":
     else:
         print(f"Evaluation type not found: {evaluation_type}")
