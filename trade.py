@@ -30,7 +30,7 @@ def get_active_trades(ledger):
             active_trade_count += 1
     return active_trades, active_trade_count
 
-def backtest_trade(symbol, current_price, action, timestamp, trade_id, state, atr_val):
+def backtest_trade(symbol, current_price, action, sell_trigger, timestamp, trade_id, state, atr_val):
     active_trades, active_trade_total = get_active_trades(state.trade_ledger)
     max_shares = int(state.balance / current_price)
     target_position_value = state.balance * config.risk_per_trade_pct
@@ -63,6 +63,7 @@ def backtest_trade(symbol, current_price, action, timestamp, trade_id, state, at
                 "buy_timestamp": timestamp,
                 "status": "active trade",
                 "share qty": shares,
+                "period_name": getattr(state, "period_name", "Unknown Period"),
                 "purchase price": effective_buy_price,
                 "total cost": total_cost,
                 "stop_loss": stop_loss,
@@ -346,8 +347,9 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
 
         start_bal = state.balance - state.profit
 
-        # Load existing period records from JSON array at top of file
+        # Load existing period records and all_trades from file
         period_records = []
+        all_trades = {}
         has_header = False
         migrated_stats = None
         try:
@@ -367,6 +369,18 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
                                 period_records = []
                         except (json.JSONDecodeError, ValueError):
                             period_records = []
+                    # Try to parse all_trades dict after the array
+                    after_array = content[last_bracket + 1:].lstrip()
+                    first_brace = after_array.find('{')
+                    if first_brace != -1:
+                        last_brace = after_array.rfind('}')
+                        if last_brace > first_brace:
+                            try:
+                                all_trades = json.loads(after_array[first_brace:last_brace + 1])
+                                if not isinstance(all_trades, dict):
+                                    all_trades = {}
+                            except (json.JSONDecodeError, ValueError):
+                                all_trades = {}
                 else:
                     # Old format: single JSON object (not array) — extract stats for migration
                     first_brace = content.find('{')
@@ -470,8 +484,17 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
         total_gain = max(0, cum_profit) if cum_win_amount > 0 else cum_win_amount
         total_loss = min(0, cum_profit) if cum_loss_amount < 0 else cum_loss_amount
 
-        # Build JSON array string
+        # Merge current period trades into all_trades
+        for tid, t in state.trade_ledger.items():
+            trade_copy = {**t, "_period": t.get("period_name", period_name)}
+            for k in ("buy_timestamp", "sell_timestamp"):
+                if k in trade_copy and not isinstance(trade_copy[k], str):
+                    trade_copy[k] = str(trade_copy[k])
+            all_trades[tid] = trade_copy
+        # Build JSON: array + all_trades dict
         json_array = json.dumps(period_records, indent=2)
+        json_all_trades = json.dumps(all_trades, indent=2)
+        json_section = json_array + '\n\n' + json_all_trades + '\n'
 
         # ── Build human-readable output ──
         lines = []
@@ -559,18 +582,49 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
             lines.append(f"  Worst Win Rate:   {worst_wr_rec['win_rate']:.1f}% ({worst_wr_rec['period_name']})")
         lines.append(f"  Final Balance:    {final_balance:>+14,.2f}")
 
-        # Join and write entire file: JSON array + human-readable
+        # Trade Ledger — use accumulated all_trades from JSON
+        lines.append("\nFull Trade Ledger:")
+        lines.append(f"{'Period':<14} | {'ID':<18} | {'Symbol':<8} | {'Trigger':<14} | {'Status':<12} | {'Qty':>5} | {'Total Cost':>10} | {'Buy Price':>9} | {'Sell Price':>10} | {'Buy Date':>12} | {'Sell Date':>12} | {'Profit':>9} | {'Balance':>12}")
+        lines.append(f"{'-'*14} | {'-'*18} | {'-'*8} | {'-'*14} | {'-'*12} | {'-'*5} | {'-'*10} | {'-'*9} | {'-'*10} | {'-'*12} | {'-'*12} | {'-'*9} | {'-'*12}")
+        current_period = getattr(state, "period_name", "Unknown Period")
+        sorted_trades = sorted(all_trades.items(), key=lambda x: (x[1].get("_period", ""), x[1].get("buy_timestamp", "")))
+        last_period = None
+        for tid, t in sorted_trades:
+            period = t.get("_period", current_period)
+            if period != last_period:
+                lines.append(f"\n  >>> {period} <<<")
+                last_period = period
+            trigger = t.get("sell_trigger", "N/A")
+            status = t.get("status", "N/A")
+            qty = t.get("share qty", "N/A")
+            total_cost = f"{t.get('total cost', 0):,.2f}"
+            buy_p = f"{t.get('purchase price', 0):.4f}"
+            has_sell = "sell_price" in t and t.get("sell_price") is not None
+            has_profit = "profit" in t and t.get("profit") is not None
+            sell_price = f"{t.get('sell_price', 0):.4f}" if has_sell else "-"
+            buy_ts = str(t.get("buy_timestamp", "N/A"))
+            sell_ts = str(t.get("sell_timestamp", "N/A"))
+            if has_profit:
+                p = t["profit"]
+                profit = f"+{p:,.2f}" if p >= 0 else f"-{abs(p):,.2f}"
+            else:
+                profit = "-"
+            bal = t.get("balance after trade", "N/A")
+            bal_str = f"{bal:,.2f}" if isinstance(bal, (int, float)) else str(bal)
+            lines.append(f"{period:<14} | {tid:<18} | {t.get('symbol', ''):<8} | {trigger:<14} | {status:<12} | {str(qty):>5} | {total_cost:>10} | {buy_p:>9} | {sell_price:>10} | {buy_ts:>12} | {sell_ts:>12} | {profit:>9} | {bal_str:>12}")
+
+        # Join and write entire file: JSON array + all_trades dict + human-readable
         human_text = '\n'.join(lines)
         with open(results_file, 'w') as f:
-            f.write(json_array + '\n\n')
+            f.write(json_section)
             f.write(human_text + '\n')
 
         # Build and write .md file to results/ directory
         def build_md_content(symbol, thresholds, file_id_name, start_bal, final_balance,
-                             total_periods, total_trades, cum_profit, avg_profit_per_period,
-                             cum_win_amount, cum_loss_amount, best_rec, worst_rec,
-                             best_wr_rec, worst_wr_rec, most_active_rec, least_active_rec,
-                             period_records):
+                              total_periods, total_trades, cum_profit, avg_profit_per_period,
+                              cum_win_amount, cum_loss_amount, best_rec, worst_rec,
+                              best_wr_rec, worst_wr_rec, most_active_rec, least_active_rec,
+                              period_records, trade_ledger=None):
             md = []
             md.append("# Forward Test Results\n")
             md.append(f"**Symbol:** {symbol}  ")
@@ -677,6 +731,38 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
             md.append("")
             md.append("---")
             md.append("")
+            md.append("## Trade Ledger")
+            md.append("")
+            md.append("| Period | ID | Symbol | Sell Trigger | Status | Qty | Total Cost | Buy Price | Sell Price | Buy Date | Sell Date | Profit | Balance |")
+            md.append("|--------|----|--------|--------------|--------|-----|------------|-----------|------------|----------|-----------|--------|---------|")
+            sorted_md_trades = sorted(all_trades.items(), key=lambda x: (x[1].get("_period", ""), x[1].get("buy_timestamp", "")))
+            last_md_period = None
+            for tid, t in sorted_md_trades:
+                period = t.get("_period", current_period)
+                if period != last_md_period:
+                    md.append(f"| **{period}** |  |  |  |  |  |  |  |  |  |  |  |")
+                    last_md_period = period
+                trigger = t.get("sell_trigger", "N/A")
+                status = t.get("status", "N/A")
+                qty = t.get("share qty", "N/A")
+                total_cost = f"{t.get('total cost', 0):,.2f}"
+                buy_p = f"{t.get('purchase price', 0):.4f}"
+                has_sell = "sell_price" in t and t.get("sell_price") is not None
+                has_profit = "profit" in t and t.get("profit") is not None
+                sell_price = f"{t.get('sell_price', 0):.4f}" if has_sell else "-"
+                buy_ts = str(t.get("buy_timestamp", "N/A"))
+                sell_ts = str(t.get("sell_timestamp", "N/A"))
+                if has_profit:
+                    p = t["profit"]
+                    profit = f"+{p:,.2f}" if p >= 0 else f"-{abs(p):,.2f}"
+                else:
+                    profit = "-"
+                bal = t.get("balance after trade", "N/A")
+                bal_str = f"{bal:,.2f}" if isinstance(bal, (int, float)) else str(bal)
+                md.append(f"| {period} | {tid[:18]} | {t.get('symbol', '')} | {trigger} | {status} | {qty} | {total_cost} | {buy_p} | {sell_price} | {buy_ts} | {sell_ts} | {profit} | {bal_str} |")
+            md.append("")
+            md.append("---")
+            md.append("")
             md.append("## Raw Period Data")
             md.append("")
             md.append("<details>")
@@ -697,7 +783,7 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
                                        total_periods, total_trades, cum_profit, avg_profit_per_period,
                                        cum_win_amount, cum_loss_amount, best_rec, worst_rec,
                                        best_wr_rec, worst_wr_rec, most_active_rec, least_active_rec,
-                                       period_records)
+                                       period_records, state.trade_ledger)
         with open(md_file, 'w') as f:
             f.write(md_content)
 
@@ -826,23 +912,23 @@ def execute_trades(df,symbol,state,evaluation_type):
             for tid in list(state.txid):
                 if tid in state.trade_ledger:
                     t = state.trade_ledger[tid]
-                    if t["stop_loss"] >= close:
+                    if t["stop_loss"] >= close: # stop loss trigger
                         #print(f'{date} stop loss: {tid}, value: {t["stop_loss"]}, open: {open}')
                         # Close the trade — removes from txid and ledger
                         if evaluation_type == "backtest":
                             state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, _ = \
-                                trade.backtest_trade(symbol, open, "STRONG SELL", date, tid, state, atr_val)
+                                trade.backtest_trade(symbol, open, "STRONG SELL", "STOP LOSS", date, tid, state, atr_val)
                         state.txid.remove(tid)
-                    elif t["take_profit"] <= open:
+                    elif t["take_profit"] <= open: # take profit trigger
                         #print(f'{date} take profit: {tid}, value: {t["take_profit"]}, open: {open}')
                         if evaluation_type == "backtest":
                             state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, _ = \
-                            trade.backtest_trade(symbol, open, "STRONG SELL", date, tid, state, atr_val)
+                            trade.backtest_trade(symbol, open, "STRONG SELL", "TAKE PROFIT", date, tid, state, atr_val)
                         state.txid.remove(tid)
 
         if action in config.buy_triggers: # BUY or STRONG BUY
             if evaluation_type == "backtest":
-                state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, date, None, state, atr_val)
+                state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, "TRADE SIGNAL", date, None, state, atr_val)
                 if trade_id is not None:
                     #log_lines.append(f"BUY DETECTED FOR {state.txid}, {state.balance}")
                     state.txid.append(trade_id)
@@ -852,7 +938,7 @@ def execute_trades(df,symbol,state,evaluation_type):
             #in_position = True
         elif action in config.sell_triggers and len(state.txid) > 0: # SELL or STRONG SELL
             if evaluation_type == "backtest":
-                state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, date, state.txid[0], state, atr_val)
+                state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, "TRADE SIGNAL", date, state.txid[0], state, atr_val)
             elif evaluation_type == "paper_trade":
                 print(f"Sell Signal {open}")
                 trade.paper_trade(symbol,"SELL",close, atr_val)

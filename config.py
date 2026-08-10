@@ -72,6 +72,9 @@ stop_loss = 0.08 #8% for 1 minute, 1% for 15
 stop_loss_mult = 2.0    # 2× ATR
 take_profit_mult = 3.0  # 3× ATR
 
+# Risk-free rate for Sharpe/Sortino/Calmar ratios (annualized)
+risk_free_rate = 0.0
+
 # Timeframes
 month = TimeFrame.Month
 week = TimeFrame.Week
@@ -142,6 +145,8 @@ class TradingState:
         self.sells_ran = 0
         self.txid = []
         self.trade_ledger = {}
+        self.equity_curve = []
+        self.drawdown = {}
 
     def sync_to_module(self, module):
         """Push state into a module's namespace (e.g., config, trade, main)."""
