@@ -132,6 +132,9 @@ def get_active_orders(client,symbol):
     #print(len(open_orders))
     return(len(open_orders))
 
+def get_alpaca_account(trading_client):
+    return trading_client.get_account()
+
 def paper_trade(symbol, trade_action, price, atr_val):
     max_shares = int(2000 / price)
     target_position_value = config.balance * config.risk_per_trade_pct
@@ -139,44 +142,59 @@ def paper_trade(symbol, trade_action, price, atr_val):
     effective_buy_price = price * (1 + config.slippage_pct)
     total_cost = effective_buy_price * shares
 
+    paper=True #enables paper trading
+    trading_client = TradingClient(config.api_key, config.secret_key, paper=paper)
+
+    account_info = get_alpaca_account(trading_client)
+
     stop_loss = price - (atr_val * config.stop_loss_mult)
     take_profit = price + (atr_val * config.take_profit_mult)
     #print(f"Shares u could buy: {shares}")
-    paper=True #enables paper trading
-    trading_client = TradingClient(config.api_key, config.secret_key, paper=paper)
+
     active_trade_total = get_active_orders(trading_client,symbol)
     if config.max_active_trades > active_trade_total:
         #purchase_price = effective_buy_price * config.shares_purchase_qty
-        if total_cost > 2000:
+        if total_cost > account_info.cash:
             # Buy what we can afford
-            shares = (2000.00 / effective_buy_price)
-            #print(f"Buying what we can afford: {total_cost}, {shares}, {current_price}")
-        #else:
-            #shares = config.shares_purchase_qty  # or dynamic calculation
-    print()
+            shares = (account_info.cash / effective_buy_price)
     side = ""
     if trade_action == "SELL":
         side = OrderSide.SELL
-    if trade_action == "BUY":
+    elif trade_action == "BUY":
         side = OrderSide.BUY
 
-     #preparing orders
-    market_order_data = MarketOrderRequest(
-                        symbol=symbol,
-                        qty=shares,
-                        side=side,
-                        limit_price = price,
-                        time_in_force=TimeInForce.DAY,
-                        take_profit=TakeProfitRequest(limit_price=take_profit),
-                        stop_loss=StopLossRequest(stop_price=stop_loss)
-                        )
 
-    # Market order
-    market_order = trading_client.submit_order(
-                    order_data=market_order_data
-                   )
-    print("Market order made")
-    print(market_order)
+
+    if side is OrderSide.BUY and (float(account_info.cash) * config.drawdown_risk) > float(account_info.long_market_value): # if we don't exceed drawdown value during buys
+        # Market order
+        #preparing orders
+        market_order_data = MarketOrderRequest(
+            symbol=symbol,
+            qty=shares,
+            side=side,
+            limit_price = price,
+            time_in_force=TimeInForce.DAY,
+            take_profit=TakeProfitRequest(limit_price=take_profit),
+            stop_loss=StopLossRequest(stop_price=stop_loss)
+            )
+
+        market_order = trading_client.submit_order(
+                        order_data=market_order_data
+                    )
+        print("Market order made")
+        print(market_order)
+    elif side is OrderSide.SELL:
+        market_order_data = MarketOrderRequest(
+            symbol=symbol,
+            qty=shares,
+            side=side,
+            limit_price = price,
+            time_in_force=TimeInForce.DAY
+            )
+        market_order = trading_client.submit_order(
+                        order_data=market_order_data
+                    )
+        print(market_order)
 
 def c(text, color, bg=None):
     """Wrap text in ANSI color codes."""
@@ -971,6 +989,8 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
         print(f"\n{box_sep}\n")
         print()
 
+
+
 def execute_trades(df,symbol,state,evaluation_type):
 
     for row in df.itertuples():
@@ -988,6 +1008,7 @@ def execute_trades(df,symbol,state,evaluation_type):
         close = row.close
         high = row.high
         atr_val = row.atr
+        sim_tied_capital = state.capital_in_active # keep that drawdown risk low
         #print(date, row.action, open)
         # SL/TP check — iterate active trades in-place, zero allocations
         if evaluation_type == "backtest":
@@ -1009,7 +1030,7 @@ def execute_trades(df,symbol,state,evaluation_type):
                         state.txid.remove(tid)
 
         if action in config.buy_triggers: # BUY or STRONG BUY
-            if evaluation_type == "backtest":
+            if evaluation_type == "backtest" and sim_tied_capital < (state.balance * config.drawdown_risk): #keep drawdown risk in check during backtest
                 state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, "TRADE SIGNAL", date, None, state, atr_val)
                 if trade_id is not None:
                     #log_lines.append(f"BUY DETECTED FOR {state.txid}, {state.balance}")

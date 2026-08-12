@@ -558,6 +558,7 @@ async def bar_time_check():
                 frame = {}
                 # last_bar_timestamp stays — it's the timestamp to attach to this closed bar
 
+
 def main():
     trials = []
 

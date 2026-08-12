@@ -2,9 +2,15 @@ from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
 from copy import deepcopy
 import config as _config_module
 from zoneinfo import ZoneInfo
+from dotenv import load_dotenv
+import os
+load_dotenv()
+
+
 # Alpaca Trading Config
-api_key = "PKUCNIV3YVVVYBE6FBSNN6YYC3"
-secret_key = "C8Emn9WGYACbJ5HeWN6sULgSsuDRtEGKFs3UXnyfUHBL"
+api_key = os.getenv("API_KEY")
+secret_key = os.getenv("SECRET_KEY")
+
 
 
 # ── US equity market hours (NYSE / NASDAQ) ──────────────────────────
@@ -37,9 +43,9 @@ forward_test_sample_4m = {
     "Start 2025":[[2025,1,1],[2025,4,1]], # Start 2025
     "Mid 2025":[[2025,4,1],[2025,8,1]], # Mid 2025
     "End 2025":[[2025,8,1],[2026,1,1]], # End 2025
-    "Start 2026":[[2026,1,1],[2026,4,1]], # Start 2026
-    "Mid 2026":[[2026,4,1],[2026,8,1]], # Mid 2026
-    "End 2026":[[2026,8,1],[2027,1,1]], # End 2026
+    #"Start 2026":[[2026,1,1],[2026,4,1]], # Start 2026
+   # "Mid 2026":[[2026,4,1],[2026,8,1]], # Mid 2026
+    #"End 2026":[[2026,8,1],[2027,1,1]], # End 2026
 
 
 }
@@ -51,7 +57,7 @@ forward_test_sample_1y = {
     "23-24":[[2023,1,1],[2024,1,1]], # 23-24
     "24-25":[[2024,1,1],[2025,1,1]], # 24-25
     "25-26":[[2025,1,1],[2026,1,1]], # 25-26
-    "26-*":[[2026,1,1],[2026,8,12]], # 26-Now
+    #"26-*":[[2026,1,1],[2026,8,12]], # 26-Now
 }
 
 # Sample of Forward tests on 2 year runs
@@ -59,7 +65,7 @@ forward_test_sample_2y = {
     "20-22":[[2020,1,1],[2022,1,1]], # 20-22
     "22-24":[[2022,1,1],[2024,1,1]], # 22-24
     "24-26":[[2024,1,1],[2026,1,1]], # 24-26
-    "26-*":[[2026,1,1],[2026,8,12]], # 26-Now
+    #"26-*":[[2026,1,1],[2026,8,12]], # 26-Now
 }
 
 # Sample of Forward tests on 6 month runs
@@ -72,7 +78,7 @@ forward_test_sample_6m = {
     "H2 2024":[[2024,7,1],[2025,1,1]], # H2 2024
     "H1 2025":[[2025,1,1],[2025,7,1]], # H1 2025
     "H2 2025":[[2025,7,1],[2026,1,1]], # H2 2025
-    "H1 2026":[[2026,1,1],[2026,7,1]], # H1 2026
+    #"H1 2026":[[2026,1,1],[2026,7,1]], # H1 2026
 }
 
 # Sample of Forward tests on 3 month runs
@@ -93,8 +99,8 @@ forward_test_sample_3m = {
     "Q2 2025":[[2025,4,1],[2025,7,1]], # Q2 2025
     "Q3 2025":[[2025,7,1],[2025,10,1]], # Q3 2025
     "Q4 2025":[[2025,10,1],[2026,1,1]], # Q4 2025
-    "Q1 2026":[[2026,1,1],[2026,4,1]], # Q1 2026
-    "Q2 2026":[[2026,4,1],[2026,7,1]], # Q2 2026
+   # "Q1 2026":[[2026,1,1],[2026,4,1]], # Q1 2026
+    #"Q2 2026":[[2026,4,1],[2026,7,1]], # Q2 2026
 }
 
 # Sample of Forward tests on 1 month runs
@@ -205,6 +211,15 @@ class TradingState:
         self.trade_ledger = {}
         self.equity_curve = []
         self.drawdown = {}
+
+
+    @property
+    def capital_in_active(self):
+        return sum(
+            t.get("total cost", 0)
+            for t in self.trade_ledger.values()
+            if t.get("status") == "active trade"
+        )
 
     def sync_to_module(self, module):
         """Push state into a module's namespace (e.g., config, trade, main)."""
