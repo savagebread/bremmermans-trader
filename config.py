@@ -34,26 +34,83 @@ forward_test_sample_4m = {
     "Start 2024":[[2024,1,1],[2024,4,1]], # Start 2024
     "Mid 2024":[[2024,4,1],[2024,8,1]], # Mid 2024
     "End 2024":[[2024,8,1],[2025,1,1]], # End 2024
-    # "Start 2025":[[2025,1,1],[2025,4,1]], # Start 2025 - Typically GA trained on this timescale so ignored
+    "Start 2025":[[2025,1,1],[2025,4,1]], # Start 2025
     "Mid 2025":[[2025,4,1],[2025,8,1]], # Mid 2025
     "End 2025":[[2025,8,1],[2026,1,1]], # End 2025
     "Start 2026":[[2026,1,1],[2026,4,1]], # Start 2026
     "Mid 2026":[[2026,4,1],[2026,8,1]], # Mid 2026
+    "End 2026":[[2026,8,1],[2027,1,1]], # End 2026
 
 
 }
 
-# Sample of Forward tests on 4 month runs
+# Sample of Forward tests on 1 year runs
 forward_test_sample_1y = {
+    "21-22":[[2021,1,1],[2022,1,1]], # 21-22
     "22-23":[[2022,1,1],[2023,1,1]], # 22-23
     "23-24":[[2023,1,1],[2024,1,1]], # 23-24
     "24-25":[[2024,1,1],[2025,1,1]], # 24-25
     "25-26":[[2025,1,1],[2026,1,1]], # 25-26
-
-
-
+    "26-*":[[2026,1,1],[2026,8,12]], # 26-Now
 }
-test_sample = forward_test_sample_1y
+
+# Sample of Forward tests on 2 year runs
+forward_test_sample_2y = {
+    "20-22":[[2020,1,1],[2022,1,1]], # 20-22
+    "22-24":[[2022,1,1],[2024,1,1]], # 22-24
+    "24-26":[[2024,1,1],[2026,1,1]], # 24-26
+    "26-*":[[2026,1,1],[2026,8,12]], # 26-Now
+}
+
+# Sample of Forward tests on 6 month runs
+forward_test_sample_6m = {
+    "H1 2022":[[2022,1,1],[2022,7,1]], # H1 2022
+    "H2 2022":[[2022,7,1],[2023,1,1]], # H2 2022
+    "H1 2023":[[2023,1,1],[2023,7,1]], # H1 2023
+    "H2 2023":[[2023,7,1],[2024,1,1]], # H2 2023
+    "H1 2024":[[2024,1,1],[2024,7,1]], # H1 2024
+    "H2 2024":[[2024,7,1],[2025,1,1]], # H2 2024
+    "H1 2025":[[2025,1,1],[2025,7,1]], # H1 2025
+    "H2 2025":[[2025,7,1],[2026,1,1]], # H2 2025
+    "H1 2026":[[2026,1,1],[2026,7,1]], # H1 2026
+}
+
+# Sample of Forward tests on 3 month runs
+forward_test_sample_3m = {
+    "Q1 2022":[[2022,1,1],[2022,4,1]], # Q1 2022
+    "Q2 2022":[[2022,4,1],[2022,7,1]], # Q2 2022
+    "Q3 2022":[[2022,7,1],[2022,10,1]], # Q3 2022
+    "Q4 2022":[[2022,10,1],[2023,1,1]], # Q4 2022
+    "Q1 2023":[[2023,1,1],[2023,4,1]], # Q1 2023
+    "Q2 2023":[[2023,4,1],[2023,7,1]], # Q2 2023
+    "Q3 2023":[[2023,7,1],[2023,10,1]], # Q3 2023
+    "Q4 2023":[[2023,10,1],[2024,1,1]], # Q4 2023
+    "Q1 2024":[[2024,1,1],[2024,4,1]], # Q1 2024
+    "Q2 2024":[[2024,4,1],[2024,7,1]], # Q2 2024
+    "Q3 2024":[[2024,7,1],[2024,10,1]], # Q3 2024
+    "Q4 2024":[[2024,10,1],[2025,1,1]], # Q4 2024
+    "Q1 2025":[[2025,1,1],[2025,4,1]], # Q1 2025
+    "Q2 2025":[[2025,4,1],[2025,7,1]], # Q2 2025
+    "Q3 2025":[[2025,7,1],[2025,10,1]], # Q3 2025
+    "Q4 2025":[[2025,10,1],[2026,1,1]], # Q4 2025
+    "Q1 2026":[[2026,1,1],[2026,4,1]], # Q1 2026
+    "Q2 2026":[[2026,4,1],[2026,7,1]], # Q2 2026
+}
+
+# Sample of Forward tests on 1 month runs
+forward_test_sample_1m = {
+    "Jan 2025":[[2025,1,1],[2025,2,1]],
+    "Feb 2025":[[2025,2,1],[2025,3,1]],
+    "Mar 2025":[[2025,3,1],[2025,4,1]],
+    "Apr 2025":[[2025,4,1],[2025,5,1]],
+    "May 2025":[[2025,5,1],[2025,6,1]],
+    "Jun 2025":[[2025,6,1],[2025,7,1]],
+    "Jul 2025":[[2025,7,1],[2025,8,1]],
+    "Aug 2025":[[2025,8,1],[2025,9,1]],
+}
+
+test_sample = forward_test_sample_3m
+
 
 
 # Date Range
@@ -61,16 +118,17 @@ start_year, start_month, start_day = 2025, 1,1
 end_year, end_month, end_day = 2025, 8, 7
 
 # Trade Settings
-profit_scale = 1000
+profit_scale = 20000
 risk_per_trade_pct = 0.20        # Risk 20% of balance per trade
 shares_purchase_qty = 100
 max_active_trades = 10
 balance = 2000
 slippage_pct = 0.003  # 0.3% slippage (1 tick for most stocks)
-take_profit = 0.08 #8% for 1 minute, 2% for 15
-stop_loss = 0.08 #8% for 1 minute, 1% for 15
-stop_loss_mult = 1.3    # 2× ATR
-take_profit_mult = 1.5  # 3× ATR
+take_profit = 0.20 #8% for 1 minute, 2% for 15
+stop_loss = 0.10 #8% for 1 minute, 1% for 15
+stop_loss_mult = 2.0    # 2× ATR
+take_profit_mult = 3.0  # 3× ATR
+drawdown_risk = 0.7 # 1.0 is the whole account, 0.5 is 50%, 0.2 is 20% etc.
 
 # Risk-free rate for Sharpe/Sortino/Calmar ratios (annualized)
 risk_free_rate = 0.0
@@ -85,7 +143,7 @@ minute_15 = TimeFrame(15, TimeFrameUnit.Minute)
 minute_30 = TimeFrame(30, TimeFrameUnit.Minute)
 timeframe = minute_15
 period = '1 Minute'
-timeframe_file_name = "15m"
+timeframe_file_name = "1m"
 
 MAX_THREADS=200
 max_generations = 200

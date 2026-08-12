@@ -7,6 +7,7 @@ import pandas as pd
 from math import log, tanh
 import numpy as np
 import config
+import math
 import matplotlib.pyplot as plt
 
 def clamp(value, minimum, maximum):
@@ -55,7 +56,7 @@ def mutate(child):
     child['id'] = random.randrange(999999999999999999,9999999999999999999)
     return child
 
-def compute_fitness(win_count,loss_count,total_win_amount,total_loss_amount,total_trades,profit, win_rate):
+'''def compute_fitness(win_count,loss_count,total_win_amount,total_loss_amount,total_trades,profit, win_rate):
     profit_scale = config.profit_scale
     gross_wins = total_win_amount
     gross_losses = abs(total_loss_amount)
@@ -83,6 +84,57 @@ def compute_fitness(win_count,loss_count,total_win_amount,total_loss_amount,tota
         0.60 * profit_component
         + 0.30 * pf_component
         + 0.10 * win_rate_component
+    )'''
+
+def compute_fitness(win_count, loss_count, total_win_amount, total_loss_amount, total_trades, profit, win_rate):
+    # --- Profit Factor Component ---
+    gross_wins = total_win_amount
+    gross_losses = abs(total_loss_amount)
+
+    if gross_losses == 0:
+        profit_factor = 3.0 if gross_wins > 0 else 1.0
+    else:
+        profit_factor = gross_wins / gross_losses
+
+    pf_component = clamp(
+        math.log(max(profit_factor, 1e-12)) / math.log(3.0),
+        -1.0,
+        1.0,
+    )
+
+    # --- Profit Component (LOG SCALED) ---
+    # Use a target profit (e.g., 20,000) as the reference point.
+    # Profit of 20k = +1.0 score. Profit of 2k = -1.0 score.
+    target_profit = 20000.0
+    profit_component = clamp(
+        math.log(max(profit, 1e-12)) / math.log(max(target_profit, 1e-12)),
+        -1.0,
+        1.0,
+    )
+
+    # --- Win Rate Component ---
+    win_rate_component = clamp(
+        (win_rate - 50.0) / 50.0,
+        -1.0,
+        1.0,
+    )
+
+    # --- P/L Per Trade Component (NEW) ---
+    # Rewards specimens that extract edge efficiently, not just "trade less"
+    pl_per_trade = profit / total_trades if total_trades > 0 else 0
+    baseline_pl_per_trade = 10.0
+    pl_per_trade_component = clamp(
+        (pl_per_trade - baseline_pl_per_trade) / 50.0,
+        -1.0,
+        1.0,
+    )
+
+    # --- Final Score ---
+    return 100.0 * (
+        0.55 * profit_component      # Higher weight on total profit
+        + 0.20 * pf_component       # PF is still important, but secondary
+        + 0.15 * win_rate_component # WR is now a minor factor
+        + 0.10 * pl_per_trade_component # NEW: Rewards frequency/edge extraction
     )
 
 

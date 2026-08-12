@@ -42,7 +42,10 @@ def backtest_trade(symbol, current_price, action, sell_trigger, timestamp, trade
     take_profit = current_price + (atr_val * config.take_profit_mult)
     #print(f"Shares u could buy: {shares}")
 
-    if config.max_active_trades > active_trade_total and action in config.buy_triggers:
+    # if we don't exceed max active trades, we have a buy trigger in our actino call, and we don't exceed drawdown risk on our balance
+    #print(state.balance, config.drawdown_risk, state.drawdown)
+    # and state.drawdown <= (state.balance * config.drawdown_risk)
+    if config.max_active_trades > active_trade_total and action in config.buy_triggers :
         trade_id = str(uuid.uuid4())
         #purchase_price = effective_buy_price * config.shares_purchase_qty
         if total_cost > state.balance:
@@ -992,14 +995,14 @@ def execute_trades(df,symbol,state,evaluation_type):
                 if tid in state.trade_ledger:
                     t = state.trade_ledger[tid]
                     if t["stop_loss"] >= close: # stop loss trigger
-                        print(f'{date} stop loss: {tid}, value: {t["stop_loss"]}, close: {close}')
+                        #print(f'{date} stop loss: {tid}, value: {t["stop_loss"]}, close: {close}')
                         # Close the trade — removes from txid and ledger
                         if evaluation_type == "backtest":
                             state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, _ = \
                                 trade.backtest_trade(symbol, open, "STRONG SELL", "STOP LOSS", date, tid, state, atr_val)
                         state.txid.remove(tid)
                     elif t["take_profit"] <= open: # take profit trigger
-                        print(f'{date} take profit: {tid}, value: {t["take_profit"]}, open: {open}')
+                        #print(f'{date} take profit: {tid}, value: {t["take_profit"]}, open: {open}')
                         if evaluation_type == "backtest":
                             state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, _ = \
                             trade.backtest_trade(symbol, open, "STRONG SELL", "TAKE PROFIT", date, tid, state, atr_val)
@@ -1088,7 +1091,7 @@ def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
 
     # Returns - already vectorized with shift
     close = df['close']
-
+    sma = df['sma']
     df['ret_1d'] = (close - close.shift(1)) / close.shift(1) * 100
     df['ret_3d'] = (close - close.shift(3)) / close.shift(3) * 100
     df['ret_5d'] = (close - close.shift(5)) / close.shift(5) * 100
@@ -1098,6 +1101,10 @@ def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
     raw_ema_dev = df['ten_ema'].sub(df['two_hundred_ema']).abs() / df['two_hundred_ema'].abs() * 100
     ema_dev = raw_ema_dev.rolling(window=dev_smooth_window).mean()
     #ema_dev = df['ten_ema'].sub(df['two_hundred_ema']).abs() / df['two_hundred_ema'].abs() * 100
+
+
+    below_sma = (close < sma).astype(int)  # 1 if below, 0 if not
+    consecutive_5_below_sma = below_sma.rolling(5).sum() >= 5
 
     conditions = [
         df['ret_1d'].abs() >= trend_t['ret_1d_strong'],
@@ -1126,6 +1133,8 @@ def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
     positions[(df['ten_ema'] > df['twenty_ema']) & ~(df['ret_1d'].abs() >= trend_t['ret_1d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_mild']) & ~(df['ret_5d'].abs() >= trend_t['ret_5d_mild'])] = 'UPTREND'
     positions[(df['ten_ema'] < df['twenty_ema']) & ~(df['ret_1d'].abs() >= trend_t['ret_1d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_mild']) & ~(df['ret_5d'].abs() >= trend_t['ret_5d_mild'])] = 'DOWNTREND'
     positions[ema_dev < trend_t['ema_deviation']] = 'RANGING'
+    mask_floor = consecutive_5_below_sma & ~positions.isin(('STRONG UPTREND', 'UPTREND', 'STRONG DOWNTREND'))
+    positions[mask_floor] = 'DOWNTREND'
     df['position'] = positions
 
     # Vectorized RSI Scoring
@@ -1202,11 +1211,6 @@ def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
 
     df['volatility_score'] = volatility_score
 
-    # Volume score
-    vol_score_final = np.where(df['volume'] >= vol_t['vol_high'], 1,
-                        np.where(df['volume'] < vol_t['vol_neutral'], -1, 0))
-    df['volume_score'] = vol_score_final
-
     # Trend score from position
     trend_score = np.select([
         df['position'] == 'STRONG UPTREND',
@@ -1215,6 +1219,12 @@ def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
         df['position'] == 'DOWNTREND',
         df['position'] == 'STRONG DOWNTREND',
     ], [2, 1, 0, -1, -2], default=0).astype(float)
+
+    # Volume score
+    # Volume score always follows trend direction, magnitude from volume
+    vol_magnitude = np.where(df['volume'] >= vol_t['vol_high'], 1,
+        np.where(df['volume'] < vol_t['vol_neutral'], 0.5, 0))
+    df['volume_score'] = vol_magnitude * np.sign(trend_score)
 
     # Trade score
     df['trade_score'] = trend_score + rsi_trend_score + (df['volatility_score'] * 0.5) + df['volume_score']

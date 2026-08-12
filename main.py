@@ -42,7 +42,9 @@ def is_market_open():
     if now_et.weekday() >= 5:          # Sat=5, Sun=6
         return False
     minutes = now_et.hour * 60 + now_et.minute
-    return config._MORNING <= minutes < config._CLOSING
+    open = config._MORNING <= minutes < config._CLOSING
+    print(f'Market open is {open}')
+    return open
 
 def parse_args():
     """Parse CLI arguments: python main.py [SYMBOL]"""
@@ -579,7 +581,7 @@ def main():
             request_params, bars = get_stock_bars_once(symbol,[config.start_year, config.start_month, config.start_day],[config.end_year, config.end_month, config.end_day])
         else:
             print("Choose a market.")
-
+        print(symbol,[config.start_year, config.start_month, config.start_day],[config.end_year, config.end_month, config.end_day])
         if request_params == "" or bars == "":
             print("Did not receive market data.")
 
