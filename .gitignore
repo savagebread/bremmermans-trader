@@ -1,3 +1,9 @@
 .venv/
 .venv
 .env
+results
+populations
+plugtests
+results-pre-drawdown-fix
+img
+__pycache__
