@@ -5,6 +5,7 @@ import os
 import re
 import numpy as np
 import threading
+from alpaca.data.timeframe import TimeFrame
 import genetic_testing
 import calculations
 import drawdown
@@ -1154,10 +1155,13 @@ def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
     positions[(df['ten_ema'] > df['twenty_ema']) & ~(df['ret_1d'].abs() >= trend_t['ret_1d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_mild']) & ~(df['ret_5d'].abs() >= trend_t['ret_5d_mild'])] = 'UPTREND'
     positions[(df['ten_ema'] < df['twenty_ema']) & ~(df['ret_1d'].abs() >= trend_t['ret_1d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_mild']) & ~(df['ret_5d'].abs() >= trend_t['ret_5d_mild'])] = 'DOWNTREND'
     positions[ema_dev < trend_t['ema_deviation']] = 'RANGING'
-    if evaluation_type == "paper-trade" or evaluation_type == "forward-test":
-        # It is observed that GA trained on this becomes potentially too conservative in gathering training data. Whenever we train the GA on more risky trades, then fit the training with trend constraints, it produces significantly higher trades. We will train it on a simpler logic, then trade with constraints measuring direction to volume magnitude
+    
+    if evaluation_type == "paper-trade" or evaluation_type == "forward-test" or config.timeframe == TimeFrame.Minute:
+    # It is observed that GA trained on this becomes potentially too conservative in gathering training data. Whenever we train the GA on more risky trades, then fit the training with trend constraints, it produces significantly higher trades. We will train it on a simpler logic, then trade with constraints measuring direction to volume magnitude
         mask_floor = consecutive_5_below_sma & ~positions.isin(('STRONG UPTREND', 'UPTREND', 'STRONG DOWNTREND'))
         positions[mask_floor] = 'DOWNTREND'
+        
+        
     df['position'] = positions
 
     ###################################################################################
@@ -1256,16 +1260,24 @@ def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
 
     # Volume score
     # It is observed that GA trained on this becomes potentially too conservative in gathering training data. Whenever we train the GA on more risky trades, then fit the training with trend constraints, it produces significantly higher trades. We will train it on a simpler logic without direction awareness, then trade with constraints measuring direction to volume magnitude
-    if evaluation_type == "genetic-test":
+    df['volume_score'] = {}
+    #print(evaluation_type)
+    
+    if evaluation_type == "backtest" and config.timeframe != TimeFrame.Minute:
         vol_score_final = np.where(df['volume'] >= vol_t['vol_high'], 1,
         np.where(df['volume'] < vol_t['vol_neutral'], -1, 0))
         df['volume_score'] = vol_score_final
-    elif evaluation_type == "paper-trade" or evaluation_type == "forward-test":
+        #print(vol_score_final)
+        #print('using non volume magnitude')
+        
+        
+    elif evaluation_type == "paper-trade" or evaluation_type == "forward-test" or config.timeframe == TimeFrame.Minute:
+        print("using volume magnitude")
     # Volume score follows trend direction, magnitude from volume
         vol_magnitude = np.where(df['volume'] >= vol_t['vol_high'], 1,
             np.where(df['volume'] < vol_t['vol_neutral'], 0.5, 0))
         df['volume_score'] = vol_magnitude * np.sign(trend_score)
-
+    #print(df['volume_score'])
     ###################################################################
 
     # Trade score

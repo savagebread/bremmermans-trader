@@ -43,7 +43,7 @@ def mutate(child):
     child_items = list(child.items())
     mutant_value = 0
     for item, value in child_items:
-        mutate_chance = random.randint(1,12) # mutate on the number 6
+        mutate_chance = random.randint(1,config.mutation_range) # mutate on the number 6
         if mutate_chance == 6:
             if (type(GA_RANGES[item][0])) is int:
                 mutant_value = random.randrange(GA_RANGES[item][0],GA_RANGES[item][1])
@@ -105,7 +105,7 @@ def compute_fitness(win_count, loss_count, total_win_amount, total_loss_amount, 
     # --- Profit Component (LOG SCALED) ---
     # Use a target profit (e.g., 20,000) as the reference point.
     # Profit of 20k = +1.0 score. Profit of 2k = -1.0 score.
-    target_profit = 20000.0
+    target_profit = config.profit_scale
     profit_component = clamp(
         math.log(max(profit, 1e-12)) / math.log(max(target_profit, 1e-12)),
         -1.0,
@@ -173,7 +173,7 @@ def fitness_evaluation(trial_file,generation,symbol, max_population):
 
     # Elitism: keep top specimens unchanged, to be added to the new generation
 
-    elite_count = max(2, int(len(df) * 0.1))  # top 10% or at least 2
+    elite_count = max(2, int(len(df) * config.max_elites))  # top 10% or at least 2
     #print(elite_count)
     elite_ids = df.nlargest(elite_count, 'fitness_score')['id'].tolist()
 

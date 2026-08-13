@@ -621,7 +621,7 @@ def main():
                                     symbol_or_symbols=symbol,
                                     timeframe=config.timeframe,
                                     start=datetime.now(config._UTC) + timedelta(days=-90),
-                                    end=datetime.now(config._UTC)
+                                    end=datetime.now(config._UTC) + timedelta(minutes=-15) # bitch ass alpaca can't just send u the offset date instead of erroring
                                 )
             bars = stock_client.get_stock_bars(request_params)
             barset = bars.df
@@ -632,7 +632,7 @@ def main():
                                     symbol_or_symbols=symbol,
                                     timeframe=config.timeframe,
                                     start=datetime.now(config._UTC) + timedelta(days=-90),
-                                    end=datetime.now(config._UTC)
+                                    end=datetime.now(config._UTC) + timedelta(minutes=-15) # bitch ass alpaca can't just send u the offset date instead of erroring
                                 )
             bars = crypto_client.get_crypto_bars(request_params)
             barset = bars.df
