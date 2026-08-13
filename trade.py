@@ -1030,7 +1030,7 @@ def execute_trades(df,symbol,state,evaluation_type):
                         state.txid.remove(tid)
 
         if action in config.buy_triggers: # BUY or STRONG BUY
-            if evaluation_type == "backtest" and sim_tied_capital < (state.balance * config.drawdown_risk): #keep drawdown risk in check during backtest
+            if evaluation_type == "backtest" and sim_tied_capital <= (state.balance * config.drawdown_risk): #keep drawdown risk in check during backtest
                 state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, "TRADE SIGNAL", date, None, state, atr_val)
                 if trade_id is not None:
                     #log_lines.append(f"BUY DETECTED FOR {state.txid}, {state.balance}")
@@ -1154,9 +1154,13 @@ def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
     positions[(df['ten_ema'] > df['twenty_ema']) & ~(df['ret_1d'].abs() >= trend_t['ret_1d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_mild']) & ~(df['ret_5d'].abs() >= trend_t['ret_5d_mild'])] = 'UPTREND'
     positions[(df['ten_ema'] < df['twenty_ema']) & ~(df['ret_1d'].abs() >= trend_t['ret_1d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_strong']) & ~(df['ret_3d'].abs() >= trend_t['ret_3d_mild']) & ~(df['ret_5d'].abs() >= trend_t['ret_5d_mild'])] = 'DOWNTREND'
     positions[ema_dev < trend_t['ema_deviation']] = 'RANGING'
-    mask_floor = consecutive_5_below_sma & ~positions.isin(('STRONG UPTREND', 'UPTREND', 'STRONG DOWNTREND'))
-    positions[mask_floor] = 'DOWNTREND'
+    if evaluation_type == "paper-trade" or evaluation_type == "forward-test":
+        # It is observed that GA trained on this becomes potentially too conservative in gathering training data. Whenever we train the GA on more risky trades, then fit the training with trend constraints, it produces significantly higher trades. We will train it on a simpler logic, then trade with constraints measuring direction to volume magnitude
+        mask_floor = consecutive_5_below_sma & ~positions.isin(('STRONG UPTREND', 'UPTREND', 'STRONG DOWNTREND'))
+        positions[mask_floor] = 'DOWNTREND'
     df['position'] = positions
+
+    ###################################################################################
 
     # Vectorized RSI Scoring
     rsi_t = thresholds
@@ -1190,6 +1194,9 @@ def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
     ))
     df['trend_score'] = rsi_trend_score
 
+
+    ###################################################################################
+
     # Vectorized BB Volume ATR MACD
     bb_t = thresholds
     vol_t = thresholds
@@ -1220,9 +1227,13 @@ def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
     volatility_score += np.where((bw_dev >= bb_t['bb_bw_squeeze']) & (bw_dev <= bb_t['bb_bw_surge']) & (bw_dev < 0), -1, 0)
     volatility_score += np.where((bw_dev >= bb_t['bb_bw_squeeze']) & (bw_dev <= bb_t['bb_bw_surge']) & (bw_dev > 0), 1, 0)
 
+    ###################################################################################
+
     # ATR
     volatility_score += np.where(df['atr'] > atr_t['atr_high'], 1, 0)
     volatility_score += np.where(df['atr'] < atr_t['atr_low'], -1, 0)
+
+    ###################################################################################
 
     # MACD crosses
     volatility_score += np.where((df['macd_signal'] <= df['macd']) & (df['macd_sig_prev'] >= df['macd_prev']), 1, 0)
@@ -1241,11 +1252,21 @@ def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
         df['position'] == 'STRONG DOWNTREND',
     ], [2, 1, 0, -1, -2], default=0).astype(float)
 
+    ###################################################################################
+
     # Volume score
-    # Volume score always follows trend direction, magnitude from volume
-    vol_magnitude = np.where(df['volume'] >= vol_t['vol_high'], 1,
-        np.where(df['volume'] < vol_t['vol_neutral'], 0.5, 0))
-    df['volume_score'] = vol_magnitude * np.sign(trend_score)
+    # It is observed that GA trained on this becomes potentially too conservative in gathering training data. Whenever we train the GA on more risky trades, then fit the training with trend constraints, it produces significantly higher trades. We will train it on a simpler logic without direction awareness, then trade with constraints measuring direction to volume magnitude
+    if evaluation_type == "genetic-test":
+        vol_score_final = np.where(df['volume'] >= vol_t['vol_high'], 1,
+        np.where(df['volume'] < vol_t['vol_neutral'], -1, 0))
+        df['volume_score'] = vol_score_final
+    elif evaluation_type == "paper-trade" or evaluation_type == "forward-test":
+    # Volume score follows trend direction, magnitude from volume
+        vol_magnitude = np.where(df['volume'] >= vol_t['vol_high'], 1,
+            np.where(df['volume'] < vol_t['vol_neutral'], 0.5, 0))
+        df['volume_score'] = vol_magnitude * np.sign(trend_score)
+
+    ###################################################################
 
     # Trade score
     df['trade_score'] = trend_score + rsi_trend_score + (df['volatility_score'] * 0.5) + df['volume_score']
