@@ -21,10 +21,6 @@ _MORNING = 9 * 60 + 30   # 570  (9:30 AM)
 _CLOSING = 16 * 60       # 960  (4:00 PM)
 _EOD_BAR_CLOSED = False   # tracks whether we already closed the final bar today
 
-# Symbols
-trade_for = "stocks"
-stock_symbol = "XOM"
-crypto_symbol = "ETH/USD"
 
 sell_triggers = ["SELL", "STRONG SELL"]
 buy_triggers = ["BUY", "STRONG BUY"]
@@ -119,7 +115,7 @@ test_sample = forward_test_sample_3m
 
 
 
-# Date Range
+# Training Date Range
 start_year, start_month, start_day = 2025, 1,1
 end_year, end_month, end_day = 2025, 8, 7
 

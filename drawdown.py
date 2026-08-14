@@ -44,6 +44,7 @@ def compute_drawdown_metrics(
     equity_data: Dict,
     timeframe: str = "15m",
     risk_free_rate: float = 0.0,
+    trade_for: str = "stocks",
 ) -> Dict:
     """
     Given equity curve data dict, compute all drawdown and risk metrics.
@@ -88,7 +89,7 @@ def compute_drawdown_metrics(
     max_dd_duration = _compute_max_drawdown_duration(equities, peaks)
 
     # 4. Calmar Ratio = annualized_return / max_dd_pct
-    annualized_return = _compute_annualized_return(returns, n, timeframe)
+    annualized_return = _compute_annualized_return(returns, n, timeframe, trade_for)
     if max_dd_pct > 0:
         calmar_ratio = annualized_return / max_dd_pct
     else:
@@ -96,10 +97,10 @@ def compute_drawdown_metrics(
     calmar_ratio = min(calmar_ratio, 999.0)
 
     # 5. Sortino Ratio
-    sortino_ratio = _compute_sortino(returns, risk_free_rate)
+    sortino_ratio = _compute_sortino(returns, risk_free_rate, timeframe, trade_for)
 
     # 6. Sharpe Ratio
-    sharpe_ratio = _compute_sharpe(returns, risk_free_rate)
+    sharpe_ratio = _compute_sharpe(returns, risk_free_rate, timeframe, trade_for)
 
     # 7. VaR (95%) — 5th percentile of per-bar returns
     var_95 = float(np.percentile(returns, 5)) if len(returns) > 0 else 0.0
@@ -158,43 +159,57 @@ def _compute_max_drawdown_duration(equities: np.ndarray, peaks: np.ndarray) -> i
     return max_duration
 
 
-def _compute_annualized_return(returns: np.ndarray, n_bars: int, timeframe: str) -> float:
-    """Annualize the total return based on bar count and timeframe."""
-    # Bars per year by timeframe
-    bars_per_year = _get_bars_per_year(timeframe)
+def _compute_annualized_return(returns: np.ndarray, n_bars: int, timeframe: str, trade_for: str = "stocks") -> float:
+    """Annualize the total return based on bar count and timeframe using CAGR."""
+    bars_per_year = _get_bars_per_year(timeframe, trade_for)
     if bars_per_year <= 0 or n_bars <= 1:
         return 0.0
 
-    # Total return
-    total_return = (returns.sum()) / max(abs(returns.mean()) * n_bars, 1e-10) if n_bars > 0 else 0.0
+    n_years = n_bars / bars_per_year
+    if n_years <= 0:
+        return 0.0
 
-    # Simpler: use cumulative growth rate
-    # Annualized = (1 + total_return) ^ (bars_per_year / n_bars) - 1
-    # But for simplicity, use mean return annualized
-    mean_return = float(np.mean(returns))
-    annualized = mean_return * bars_per_year
-
-    return annualized
+    # CAGR = (Ending Value / Beginning Value)^(1/n_years) - 1
+    # Cumulative growth from per-bar returns: product of (1 + r) for all bars
+    cumulative = np.prod(1 + returns)
+    cagr = cumulative ** (1 / n_years) - 1
+    return float(cagr)
 
 
-def _get_bars_per_year(timeframe: str) -> float:
+def _get_bars_per_year(timeframe: str, trade_for: str = "stocks") -> float:
     """Estimate bars per year for a given timeframe string."""
-    tf_map = {
-        "1m": 252 * 240,       # 1 min: 240 bars/hour * 24 * 365 (crypto) or ~390 (stocks)
-        "5m": 252 * 48,        # 5 min
-        "15m": 252 * 16,       # 15 min: 16 bars/hour * 6.5 hours * 252 trading days
-        "30m": 252 * 8,        # 30 min
-        "1h": 252 * 6,         # 1 hour
-        "1h30m": 252 * 4,
-        "4h": 252 * 1.5,       # 4 hours
-        "1d": 252,             # 1 day
-        "1w": 52,              # 1 week
-        "1M": 12,              # 1 month
-    }
-    return tf_map.get(timeframe, 252 * 16)  # default to 15m
+    # Stocks: 252 trading days, 6.5 hours/day
+    # Crypto: 365 days, 24 hours/day
+    if trade_for == "crypto":
+        tf_map = {
+            "1m": 365 * 24 * 60,
+            "5m": 365 * 24 * 12,
+            "15m": 365 * 24 * 4,
+            "30m": 365 * 24 * 2,
+            "1h": 365 * 24,
+            "1h30m": 365 * 24 // 1.5,
+            "4h": 365 * 6,
+            "1d": 365,
+            "1w": 52,
+            "1M": 12,
+        }
+    else:
+        tf_map = {
+            "1m": 252 * 6.5 * 60,
+            "5m": 252 * 6.5 * 12,
+            "15m": 252 * 6.5 * 4,
+            "30m": 252 * 6.5 * 2,
+            "1h": 252 * 6,
+            "1h30m": 252 * 4,
+            "4h": 252 * 1.5,
+            "1d": 252,
+            "1w": 52,
+            "1M": 12,
+        }
+    return tf_map.get(timeframe, 252 * 16)
 
 
-def _compute_sharpe(returns: np.ndarray, risk_free_rate: float) -> float:
+def _compute_sharpe(returns: np.ndarray, risk_free_rate: float, timeframe: str = "15m", trade_for: str = "stocks") -> float:
     """Compute annualized Sharpe ratio."""
     if len(returns) < 2:
         return 0.0
@@ -203,13 +218,13 @@ def _compute_sharpe(returns: np.ndarray, risk_free_rate: float) -> float:
     if std_ret == 0:
         return 0.0
     # Annualize (assuming returns are per-bar)
-    bars_per_year = _get_bars_per_year("15m")
+    bars_per_year = _get_bars_per_year(timeframe, trade_for)
     annualized_mean = mean_ret * bars_per_year
     annualized_std = std_ret * np.sqrt(bars_per_year)
     return (annualized_mean - risk_free_rate) / annualized_std
 
 
-def _compute_sortino(returns: np.ndarray, risk_free_rate: float) -> float:
+def _compute_sortino(returns: np.ndarray, risk_free_rate: float, timeframe: str = "15m", trade_for: str = "stocks") -> float:
     """Compute annualized Sortino ratio."""
     if len(returns) < 2:
         return 0.0
@@ -221,7 +236,7 @@ def _compute_sortino(returns: np.ndarray, risk_free_rate: float) -> float:
     downside_dev = float(np.sqrt(np.mean(negative_returns ** 2)))
     if downside_dev == 0:
         return 0.0
-    bars_per_year = _get_bars_per_year("15m")
+    bars_per_year = _get_bars_per_year(timeframe, trade_for)
     annualized_mean = mean_ret * bars_per_year
     annualized_downside = downside_dev * np.sqrt(bars_per_year)
     return (annualized_mean - risk_free_rate) / annualized_downside

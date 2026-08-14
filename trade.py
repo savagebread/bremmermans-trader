@@ -267,7 +267,8 @@ def record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, t
     header = ['id','symbol', 'profit', 'total_trades',
             'buys_ran', 'sells_ran', 'wins',
             'losses', 'win_rate', 'active_trades' ,'total_win_amount', 'total_loss_amount', 'fitness_score',
-            'max_dd_usd', 'max_dd_pct', 'calmar_ratio', 'sortino_ratio', 'sharpe_ratio']
+            'max_dd_usd', 'max_dd_pct', 'calmar_ratio', 'sortino_ratio', 'sharpe_ratio',
+            'max_dd_usd_portfolio', 'max_dd_pct_portfolio', 'calmar_ratio_portfolio', 'sortino_ratio_portfolio', 'sharpe_ratio_portfolio']
 
     # Append all indicator threshold keys as additional CSV columns
     header.extend([k for k, v in flat])
@@ -276,9 +277,13 @@ def record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, t
 
     fitness_score = genetic_testing.compute_fitness(win_count,loss_count,total_win_amount,total_loss_amount, total_trades,state.profit,win_rate)
     # Base trading stats values
-    dd = state.drawdown if state.drawdown else {}
+    cash_dd = state.drawdown.get("cash", {}) if state.drawdown else {}
+    portfolio_dd = state.drawdown.get("portfolio", {}) if state.drawdown else {}
     data = (thresholds['id'], symbol, state.profit, total_trades, state.buys_ran, state.sells_ran, win_count, loss_count, win_rate, len(active), total_win_amount, total_loss_amount, fitness_score,
-            dd.get('max_dd_usd', 0), dd.get('max_dd_pct', 0), dd.get('calmar_ratio', 0), dd.get('sortino_ratio', 0), dd.get('sharpe_ratio', 0))
+            # Cash metrics
+            cash_dd.get('max_dd_usd', 0), cash_dd.get('max_dd_pct', 0), cash_dd.get('calmar_ratio', 0), cash_dd.get('sortino_ratio', 0), cash_dd.get('sharpe_ratio', 0),
+            # Portfolio metrics
+            portfolio_dd.get('max_dd_usd', 0), portfolio_dd.get('max_dd_pct', 0), portfolio_dd.get('calmar_ratio', 0), portfolio_dd.get('sortino_ratio', 0), portfolio_dd.get('sharpe_ratio', 0))
 
     # Append all indicator threshold values to match the header columns
     data += tuple(v for k, v in flat)
@@ -463,7 +468,8 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
         period_loss_amount = sum(l[1]["profit"] for l in period_losses)
 
         # Build or update this period's record
-        dd = state.drawdown if state.drawdown else {}
+        cash_dd = state.drawdown.get("cash", {}) if state.drawdown else {}
+        portfolio_dd = state.drawdown.get("portfolio", {}) if state.drawdown else {}
         period_record = {
             'period_name': period_name,
             'trades': period_total_trades,
@@ -478,16 +484,28 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
             'win_amount': round(period_win_amount, 2),
             'loss_amount': round(period_loss_amount, 2),
             'active_trades': len(state.trade_ledger),
-            'max_dd_usd': dd.get('max_dd_usd', 0.0),
-            'max_dd_pct': dd.get('max_dd_pct', 0.0),
-            'calmar_ratio': dd.get('calmar_ratio', 0.0),
-            'sortino_ratio': dd.get('sortino_ratio', 0.0),
-            'sharpe_ratio': dd.get('sharpe_ratio', 0.0),
-            'var_95': dd.get('var_95', 0.0),
-            'var_99': dd.get('var_99', 0.0),
-            'ulcer_index': dd.get('ulcer_index', 0.0),
-            'start_balance_dd': dd.get('start_balance', start_bal),
-            'end_balance_dd': dd.get('end_balance', state.balance),
+            # Cash metrics
+            'max_dd_usd': cash_dd.get('max_dd_usd', 0.0),
+            'max_dd_pct': cash_dd.get('max_dd_pct', 0.0),
+            'calmar_ratio': cash_dd.get('calmar_ratio', 0.0),
+            'sortino_ratio': cash_dd.get('sortino_ratio', 0.0),
+            'sharpe_ratio': cash_dd.get('sharpe_ratio', 0.0),
+            'var_95': cash_dd.get('var_95', 0.0),
+            'var_99': cash_dd.get('var_99', 0.0),
+            'ulcer_index': cash_dd.get('ulcer_index', 0.0),
+            'start_balance_dd': cash_dd.get('start_balance', start_bal),
+            'end_balance_dd': cash_dd.get('end_balance', state.balance),
+            # Portfolio metrics
+            'max_dd_usd_portfolio': portfolio_dd.get('max_dd_usd', 0.0),
+            'max_dd_pct_portfolio': portfolio_dd.get('max_dd_pct', 0.0),
+            'calmar_ratio_portfolio': portfolio_dd.get('calmar_ratio', 0.0),
+            'sortino_ratio_portfolio': portfolio_dd.get('sortino_ratio', 0.0),
+            'sharpe_ratio_portfolio': portfolio_dd.get('sharpe_ratio', 0.0),
+            'var_95_portfolio': portfolio_dd.get('var_95', 0.0),
+            'var_99_portfolio': portfolio_dd.get('var_99', 0.0),
+            'ulcer_index_portfolio': portfolio_dd.get('ulcer_index', 0.0),
+            'start_balance_dd_portfolio': portfolio_dd.get('start_balance', start_bal),
+            'end_balance_dd_portfolio': portfolio_dd.get('end_balance', state.balance),
         }
 
         if existing_idx is not None:
@@ -580,15 +598,17 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
         lines.append(f"\nBacktest Results (Start Balance: {start_bal:,.0f})\n")
 
         # Table header
-        lines.append(f"{'Period':<22}| {'Trades':>6} | {'Win Rate':>8} | {'P/L':>12} | {'Max DD($)':>10} | {'Max DD(%)':>10} | {'Calmar':>8}")
-        lines.append(f"{'-'*22}|{'-'*6}|{'-'*8}|{'-'*12}|{'-'*10}|{'-'*10}|{'-'*8}")
+        lines.append(f"{'Period':<22}| {'Trades':>6} | {'Win Rate':>8} | {'P/L':>12} | {'Cash DD($)':>10} | {'Cash DD(%)':>10} | {'Port DD($)':>10} | {'Port DD(%)':>10} | {'Calmar':>8}")
+        lines.append(f"{'-'*22}|{'-'*6}|{'-'*8}|{'-'*12}|{'-'*10}|{'-'*10}|{'-'*10}|{'-'*10}|{'-'*8}")
 
         # Table rows
         for rec in period_records:
-            dd_usd = rec.get('max_dd_usd', 0)
-            dd_pct = rec.get('max_dd_pct', 0)
+            cash_dd_usd = rec.get('max_dd_usd', 0)
+            cash_dd_pct = rec.get('max_dd_pct', 0)
+            port_dd_usd = rec.get('max_dd_usd_portfolio', cash_dd_usd)
+            port_dd_pct = rec.get('max_dd_pct_portfolio', cash_dd_pct)
             calmar = rec.get('calmar_ratio', 0)
-            lines.append(f"{rec['period_name']:<22}| {rec['trades']:>6} | {rec['win_rate']:>6.1f}% | {rec['profit']:>+12,.2f} | {dd_usd:>+10,.2f} | {dd_pct:>+9.2f}% | {calmar:>8.4f}")
+            lines.append(f"{rec['period_name']:<22}| {rec['trades']:>6} | {rec['win_rate']:>6.1f}% | {rec['profit']:>+12,.2f} | {cash_dd_usd:>+10,.2f} | {cash_dd_pct:>+9.2f}% | {port_dd_usd:>+10,.2f} | {port_dd_pct:>+9.2f}% | {calmar:>8.4f}")
 
         # Per-Period Review
         lines.append("\nPer-Period Review:")
@@ -622,18 +642,32 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
         # Aggregate Drawdown Analysis
         if period_records and any(r.get('max_dd_usd', 0) > 0 for r in period_records):
             lines.append("\nDrawdown Analysis (aggregate across periods):")
-            agg_max_dd_usd = max(r.get('max_dd_usd', 0) for r in period_records)
-            agg_max_dd_pct = max(r.get('max_dd_pct', 0) for r in period_records)
-            avg_dd_pct = np.mean([r.get('max_dd_pct', 0) for r in period_records])
-            best_calmar = max(r.get('calmar_ratio', 0) for r in period_records)
-            avg_sharpe = np.mean([r.get('sharpe_ratio', 0) for r in period_records])
-            avg_sortino = np.mean([r.get('sortino_ratio', 0) for r in period_records])
-            lines.append(f"  Max DD ($):     ${agg_max_dd_usd:>12,.2f}")
-            lines.append(f"  Max DD (%):        {agg_max_dd_pct:>10.2f}%")
-            lines.append(f"  Avg DD (%):        {avg_dd_pct:>10.2f}%")
-            lines.append(f"  Best Calmar:        {best_calmar:>10.4f}")
-            lines.append(f"  Avg Sharpe:         {avg_sharpe:>10.4f}")
-            lines.append(f"  Avg Sortino:        {avg_sortino:>10.4f}")
+            # Cash aggregate
+            agg_cash_max_dd_usd = max(r.get('max_dd_usd', 0) for r in period_records)
+            agg_cash_max_dd_pct = max(r.get('max_dd_pct', 0) for r in period_records)
+            agg_cash_avg_dd_pct = np.mean([r.get('max_dd_pct', 0) for r in period_records])
+            agg_cash_best_calmar = max(r.get('calmar_ratio', 0) for r in period_records)
+            agg_cash_avg_sharpe = np.mean([r.get('sharpe_ratio', 0) for r in period_records])
+            agg_cash_avg_sortino = np.mean([r.get('sortino_ratio', 0) for r in period_records])
+            # Portfolio aggregate
+            agg_port_max_dd_usd = max(r.get('max_dd_usd_portfolio', r.get('max_dd_usd', 0)) for r in period_records)
+            agg_port_max_dd_pct = max(r.get('max_dd_pct_portfolio', r.get('max_dd_pct', 0)) for r in period_records)
+            agg_port_avg_dd_pct = np.mean([r.get('max_dd_pct_portfolio', r.get('max_dd_pct', 0)) for r in period_records])
+            agg_port_best_calmar = max(r.get('calmar_ratio_portfolio', 0) for r in period_records)
+            agg_port_avg_sharpe = np.mean([r.get('sharpe_ratio_portfolio', r.get('sharpe_ratio', 0)) for r in period_records])
+            agg_port_avg_sortino = np.mean([r.get('sortino_ratio_portfolio', r.get('sortino_ratio', 0)) for r in period_records])
+            lines.append(f"  Cash Max DD ($):     ${agg_cash_max_dd_usd:>12,.2f}")
+            lines.append(f"  Cash Max DD (%):        {agg_cash_max_dd_pct:>10.2f}%")
+            lines.append(f"  Cash Avg DD (%):        {agg_cash_avg_dd_pct:>10.2f}%")
+            lines.append(f"  Cash Best Calmar:        {agg_cash_best_calmar:>10.4f}")
+            lines.append(f"  Cash Avg Sharpe:         {agg_cash_avg_sharpe:>10.4f}")
+            lines.append(f"  Cash Avg Sortino:        {agg_cash_avg_sortino:>10.4f}")
+            lines.append(f"  Port Max DD ($):     ${agg_port_max_dd_usd:>12,.2f}")
+            lines.append(f"  Port Max DD (%):        {agg_port_max_dd_pct:>10.2f}%")
+            lines.append(f"  Port Avg DD (%):        {agg_port_avg_dd_pct:>10.2f}%")
+            lines.append(f"  Port Best Calmar:        {agg_port_best_calmar:>10.4f}")
+            lines.append(f"  Port Avg Sharpe:         {agg_port_avg_sharpe:>10.4f}")
+            lines.append(f"  Port Avg Sortino:        {agg_port_avg_sortino:>10.4f}")
 
         # Trade Ledger — use accumulated all_trades from JSON
         lines.append("\nFull Trade Ledger:")
@@ -739,11 +773,15 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
             md.append("")
             md.append("## Period Results")
             md.append("")
-            md.append("| Period | Trades | Win Rate | P/L | Max DD($) | Max DD(%) | Calmar |")
-            md.append("|--------|--------|----------|-----|-----------|-----------|--------|")
+            md.append("| Period | Trades | Win Rate | P/L | Cash DD($) | Cash DD(%) | Port DD($) | Port DD(%) | Calmar |")
+            md.append("|--------|--------|----------|-----|------------|------------|------------|------------|--------|")
             if period_records:
                 for rec in period_records:
-                    md.append(f"| {rec['period_name']} | {rec['trades']} | {rec['win_rate']:.1f}% | {rec['profit']:+,.2f} | {rec.get('max_dd_usd', 0):+.2f} | {rec.get('max_dd_pct', 0):.2f}% | {rec.get('calmar_ratio', 0):.4f} |")
+                    cash_dd_usd = rec.get('max_dd_usd', 0)
+                    cash_dd_pct = rec.get('max_dd_pct', 0)
+                    port_dd_usd = rec.get('max_dd_usd_portfolio', cash_dd_usd)
+                    port_dd_pct = rec.get('max_dd_pct_portfolio', cash_dd_pct)
+                    md.append(f"| {rec['period_name']} | {rec['trades']} | {rec['win_rate']:.1f}% | {rec['profit']:+,.2f} | {cash_dd_usd:+.2f} | {cash_dd_pct:.2f}% | {port_dd_usd:+.2f} | {port_dd_pct:.2f}% | {rec.get('calmar_ratio', 0):.4f} |")
             else:
                 md.append("| No periods recorded yet | — | — | — | — | — | — |")
             md.append("")
@@ -789,20 +827,28 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
                 md.append("")
                 md.append("## Aggregate Drawdown Analysis")
                 md.append("")
-                agg_max_dd_usd = max(r.get('max_dd_usd', 0) for r in period_records)
-                agg_max_dd_pct = max(r.get('max_dd_pct', 0) for r in period_records)
-                avg_dd_pct = float(np.mean([r.get('max_dd_pct', 0) for r in period_records]))
-                best_calmar = max(r.get('calmar_ratio', 0) for r in period_records)
-                avg_sharpe = float(np.mean([r.get('sharpe_ratio', 0) for r in period_records]))
-                avg_sortino = float(np.mean([r.get('sortino_ratio', 0) for r in period_records]))
-                md.append("| Metric | Value |")
-                md.append("|--------|-------|")
-                md.append(f"| Max Drawdown ($) | {agg_max_dd_usd:,.2f} |")
-                md.append(f"| Max Drawdown (%) | {agg_max_dd_pct:.2f}% |")
-                md.append(f"| Avg Drawdown (%) | {avg_dd_pct:.2f}% |")
-                md.append(f"| Best Calmar Ratio | {best_calmar:.4f} |")
-                md.append(f"| Avg Sharpe Ratio | {avg_sharpe:.4f} |")
-                md.append(f"| Avg Sortino Ratio | {avg_sortino:.4f} |")
+                # Cash aggregate
+                agg_cash_max_dd_usd = max(r.get('max_dd_usd', 0) for r in period_records)
+                agg_cash_max_dd_pct = max(r.get('max_dd_pct', 0) for r in period_records)
+                agg_cash_avg_dd_pct = float(np.mean([r.get('max_dd_pct', 0) for r in period_records]))
+                agg_cash_best_calmar = max(r.get('calmar_ratio', 0) for r in period_records)
+                agg_cash_avg_sharpe = float(np.mean([r.get('sharpe_ratio', 0) for r in period_records]))
+                agg_cash_avg_sortino = float(np.mean([r.get('sortino_ratio', 0) for r in period_records]))
+                # Portfolio aggregate
+                agg_port_max_dd_usd = max(r.get('max_dd_usd_portfolio', r.get('max_dd_usd', 0)) for r in period_records)
+                agg_port_max_dd_pct = max(r.get('max_dd_pct_portfolio', r.get('max_dd_pct', 0)) for r in period_records)
+                agg_port_avg_dd_pct = float(np.mean([r.get('max_dd_pct_portfolio', r.get('max_dd_pct', 0)) for r in period_records]))
+                agg_port_best_calmar = max(r.get('calmar_ratio_portfolio', 0) for r in period_records)
+                agg_port_avg_sharpe = float(np.mean([r.get('sharpe_ratio_portfolio', r.get('sharpe_ratio', 0)) for r in period_records]))
+                agg_port_avg_sortino = float(np.mean([r.get('sortino_ratio_portfolio', r.get('sortino_ratio', 0)) for r in period_records]))
+                md.append("| Metric | Cash | Portfolio |")
+                md.append("|--------|------|-----------|")
+                md.append(f"| Max Drawdown ($) | {agg_cash_max_dd_usd:,.2f} | {agg_port_max_dd_usd:,.2f} |")
+                md.append(f"| Max Drawdown (%) | {agg_cash_max_dd_pct:.2f}% | {agg_port_max_dd_pct:.2f}% |")
+                md.append(f"| Avg Drawdown (%) | {agg_cash_avg_dd_pct:.2f}% | {agg_port_avg_dd_pct:.2f}% |")
+                md.append(f"| Best Calmar Ratio | {agg_cash_best_calmar:.4f} | {agg_port_best_calmar:.4f} |")
+                md.append(f"| Avg Sharpe Ratio | {agg_cash_avg_sharpe:.4f} | {agg_port_avg_sharpe:.4f} |")
+                md.append(f"| Avg Sortino Ratio | {agg_cash_avg_sortino:.4f} | {agg_port_avg_sortino:.4f} |")
                 md.append("")
 
             md.append("---")
@@ -889,29 +935,46 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
             print(f"    {c('Total Losses:', 'bright_white'):>18} {c(f'{total_loss_amount:>+14,.4f}', loss_color_val)}")
 
         # --- Risk Metrics (Drawdown) ---
-        if dd_metrics and dd_metrics.get('num_bars', 0) > 0:
+        cash_dd = state.drawdown.get("cash", {}) if state.drawdown else {}
+        portfolio_dd = state.drawdown.get("portfolio", {}) if state.drawdown else {}
+        if cash_dd and cash_dd.get('num_bars', 0) > 0:
             print(c("\n  ║  RISK METRICS", "bright_cyan"))
             print(f"  {mid_sep}")
-            max_dd_usd = dd_metrics.get('max_dd_usd', 0)
-            max_dd_pct = dd_metrics.get('max_dd_pct', 0)
-            max_dd_dur = dd_metrics.get('max_dd_duration_bars', 0)
-            calmar = dd_metrics.get('calmar_ratio', 0)
-            sortino = dd_metrics.get('sortino_ratio', 0)
-            sharpe = dd_metrics.get('sharpe_ratio', 0)
-            var_95 = dd_metrics.get('var_95', 0)
-            var_99 = dd_metrics.get('var_99', 0)
-            ulcer = dd_metrics.get('ulcer_index', 0)
-            dd_color = "bright_red" if max_dd_usd > 0 else "bright_white"
-            ratio_color = "bright_green" if sharpe > 0 else "bright_red"
-            print(f"    {c('Max Drawdown ($):', 'bright_white'):>18} {c(f'${max_dd_usd:>12,.2f}', dd_color)}")
-            print(f"    {c('Max Drawdown (%):', 'bright_white'):>18} {c(f'{max_dd_pct:>10.2f}%', dd_color)}")
-            print(f"    {c('Max DD Duration:', 'bright_white'):>18} {c(f'{max_dd_dur:>10} bars', 'bright_white')}")
-            print(f"    {c('Calmar Ratio:', 'bright_white'):>18} {c(f'{calmar:>10.4f}', ratio_color)}")
-            print(f"    {c('Sortino Ratio:', 'bright_white'):>18} {c(f'{sortino:>10.4f}', ratio_color)}")
-            print(f"    {c('Sharpe Ratio:', 'bright_white'):>18} {c(f'{sharpe:>10.4f}', ratio_color)}")
-            print(f"    {c('VaR (95%):', 'bright_white'):>18} {c(f'{var_95:>10.2f}%', 'bright_white')}")
-            print(f"    {c('VaR (99%):', 'bright_white'):>18} {c(f'{var_99:>10.2f}%', 'bright_white')}")
-            print(f"    {c('Ulcer Index:', 'bright_white'):>18} {c(f'{ulcer:>10.4f}', 'bright_white')}")
+
+            cash_dd_usd = cash_dd.get('max_dd_usd', 0)
+            port_dd_usd = portfolio_dd.get('max_dd_usd', 0)
+            dd_color = "bright_red" if cash_dd_usd > 0 else "bright_white"
+            print(f"    {c('Max Drawdown ($):', 'bright_white'):>18} {c(f'${cash_dd_usd:>12,.2f}', dd_color)}  |  {c(f'${port_dd_usd:>12,.2f}', dd_color)}")
+            print(f"    {'':>18} {'(Cash)':<12}  {'(Portfolio)':<12}")
+
+            cash_dd_pct = cash_dd.get('max_dd_pct', 0)
+            port_dd_pct = portfolio_dd.get('max_dd_pct', 0)
+            print(f"    {c('Max Drawdown (%):', 'bright_white'):>18} {c(f'{cash_dd_pct:>10.2f}%', dd_color)}  |  {c(f'{port_dd_pct:>10.2f}%', dd_color)}")
+
+            cash_dd_dur = cash_dd.get('max_dd_duration_bars', 0)
+            port_dd_dur = portfolio_dd.get('max_dd_duration_bars', 0)
+            print(f"    {c('Max DD Duration:', 'bright_white'):>18} {c(f'{cash_dd_dur:>10} bars', 'bright_white')}  |  {c(f'{port_dd_dur:>10} bars', 'bright_white')}")
+
+            cash_calmar = cash_dd.get('calmar_ratio', 0)
+            port_calmar = portfolio_dd.get('calmar_ratio', 0)
+            cash_sortino = cash_dd.get('sortino_ratio', 0)
+            port_sortino = portfolio_dd.get('sortino_ratio', 0)
+            cash_sharpe = cash_dd.get('sharpe_ratio', 0)
+            port_sharpe = portfolio_dd.get('sharpe_ratio', 0)
+            ratio_color = "bright_green" if cash_sharpe > 0 else "bright_red"
+            print(f"    {c('Calmar Ratio:', 'bright_white'):>18} {c(f'{cash_calmar:>10.4f}', ratio_color)}  |  {c(f'{port_calmar:>10.4f}', ratio_color)}")
+            print(f"    {c('Sortino Ratio:', 'bright_white'):>18} {c(f'{cash_sortino:>10.4f}', ratio_color)}  |  {c(f'{port_sortino:>10.4f}', ratio_color)}")
+            print(f"    {c('Sharpe Ratio:', 'bright_white'):>18} {c(f'{cash_sharpe:>10.4f}', ratio_color)}  |  {c(f'{port_sharpe:>10.4f}', ratio_color)}")
+
+            cash_var95 = cash_dd.get('var_95', 0)
+            port_var95 = portfolio_dd.get('var_95', 0)
+            cash_var99 = cash_dd.get('var_99', 0)
+            port_var99 = portfolio_dd.get('var_99', 0)
+            cash_ulcer = cash_dd.get('ulcer_index', 0)
+            port_ulcer = portfolio_dd.get('ulcer_index', 0)
+            print(f"    {c('VaR (95%):', 'bright_white'):>18} {c(f'{cash_var95:>10.2f}%', 'bright_white')}  |  {c(f'{port_var95:>10.2f}%', 'bright_white')}")
+            print(f"    {c('VaR (99%):', 'bright_white'):>18} {c(f'{cash_var99:>10.2f}%', 'bright_white')}  |  {c(f'{port_var99:>10.2f}%', 'bright_white')}")
+            print(f"    {c('Ulcer Index:', 'bright_white'):>18} {c(f'{cash_ulcer:>10.4f}', 'bright_white')}  |  {c(f'{port_ulcer:>10.4f}', 'bright_white')}")
 
         # --- Wins ---
         if wins:
@@ -1051,7 +1114,14 @@ def execute_trades(df,symbol,state,evaluation_type):
             #log_lines.append(f"SELL DETECTED FOR {state.txid}, {state.balance}")
             #in_position = False
 
-        state.equity_curve.append((ts, state.balance))
+        # Compute unrealized P/L of all active trades at current bar's close price
+        unrealized_pnl = sum(
+            (close - t["purchase price"]) * t["share qty"]
+            for t in state.trade_ledger.values()
+            if t.get("status") == "active trade"
+        )
+        portfolio_value = state.balance + unrealized_pnl
+        state.equity_curve.append((ts, state.balance, portfolio_value))
 
 def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
     #print("Beginning Trade evaluation")
@@ -1339,7 +1409,7 @@ def stock_evaluation(thresholds,genetic_test_file,symbol,evaluation_type,bars, t
     if bars is None:
         bars = stock_client.get_stock_bars(request_params)
     # convert to dataframe
-    trade.trade_evaluation(request_params, bars, symbol, thresholds, genetic_test_file,state,evaluation_type)
+    trade.trade_evaluation(request_params, bars, symbol, thresholds, genetic_test_file,state,evaluation_type, "stock")
 
 def crypto_evaluation(thresholds,genetic_test_file,symbol,evaluation_type,bars, timeframe, evaluation_range, period_name="Unknown Period"):
     #### SYMBOL ####
@@ -1361,10 +1431,10 @@ def crypto_evaluation(thresholds,genetic_test_file,symbol,evaluation_type,bars, 
         bars = crypto_client.get_crypto_bars(request_params)
 
     # convert to dataframe
-    trade.trade_evaluation(request_params,bars,symbol,thresholds, genetic_test_file,state,evaluation_type)
+    trade.trade_evaluation(request_params,bars,symbol,thresholds, genetic_test_file,state,evaluation_type, "crypto")
 
 # evaluation type such as backtest and paper_trade
-def trade_evaluation(request_params, bars, symbol, thresholds, genetic_test_file, state, evaluation_type):
+def trade_evaluation(request_params, bars, symbol, thresholds, genetic_test_file, state, evaluation_type, trade_for):
     #print("yo - trade eval")
     df = compute_signals(request_params,bars,symbol,thresholds, evaluation_type)
     if evaluation_type == "paper_trade":
@@ -1378,11 +1448,20 @@ def trade_evaluation(request_params, bars, symbol, thresholds, genetic_test_file
         # Compute drawdown metrics from equity curve
         if state.equity_curve and evaluation_type in ("backtest", "forward-test"):
             timestamps = [p[0] for p in state.equity_curve]
-            balances = [p[1] for p in state.equity_curve]
-            equity_data = drawdown.compute_equity_curve(timestamps, balances)
-            state.drawdown = drawdown.compute_drawdown_metrics(
-                equity_data, timeframe=str(config.timeframe), risk_free_rate=config.risk_free_rate
-            )
+            cash_values = [p[1] for p in state.equity_curve]
+            portfolio_values = [p[2] for p in state.equity_curve]
+
+            cash_equity = drawdown.compute_equity_curve(timestamps, cash_values)
+            portfolio_equity = drawdown.compute_equity_curve(timestamps, portfolio_values)
+
+            state.drawdown = {
+                "cash": drawdown.compute_drawdown_metrics(
+                    cash_equity, timeframe=config.timeframe_file_name, risk_free_rate=config.risk_free_rate, trade_for=trade_for
+                ),
+                "portfolio": drawdown.compute_drawdown_metrics(
+                    portfolio_equity, timeframe=config.timeframe_file_name, risk_free_rate=config.risk_free_rate, trade_for=trade_for
+                ),
+            }
     #elif evaluation_type == "forward-test":
     else:
         print(f"Evaluation type not found: {evaluation_type}")

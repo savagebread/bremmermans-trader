@@ -290,7 +290,7 @@ def get_crypto_bars_once(symbol, start_date, end_date):
     bars = crypto_client.get_crypto_bars(request_params)
     return request_params, bars
 
-def population_test(symbol, generation, max_population, request_params, bars):
+def population_test(symbol, generation, max_population, request_params, bars, trade_for):
 
     #print('got the data')
     safe_symbol = symbol.replace("/", "_")
@@ -319,7 +319,7 @@ def population_test(symbol, generation, max_population, request_params, bars):
                 for specimen in population:
                     #print(specimen)
                     state_config = config.new_config()
-                    futures.append(executor.submit(trade.trade_evaluation, request_params, bars, symbol, specimen, trial_results_file, state_config,"backtest"))
+                    futures.append(executor.submit(trade.trade_evaluation, request_params, bars, symbol, specimen, trial_results_file, state_config,"backtest", trade_for))
                 #print("iiiihS")
                 # Wait for all to complete
                 for future in futures:
@@ -593,7 +593,7 @@ def main():
             #print(f'Starting Generation: {generation}')
             #print(f"Symbol: {symbol}")
             #print(symbol,generation,config.max_population,request_params,bars)
-            fitness_average, top_performers, average_profit, diversity = population_test(symbol, generation, config.max_population, request_params, bars)
+            fitness_average, top_performers, average_profit, diversity = population_test(symbol, generation, config.max_population, request_params, bars,trade_type)
             trials.append({"fitness_average":fitness_average, "top_performers":top_performers, "profit_average": average_profit, "diversity":diversity})
         genetic_testing.graph_fitness_performance_by_generation(safe_symbol, trials)
         get_top_dog(symbol)
