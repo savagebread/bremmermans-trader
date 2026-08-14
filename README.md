@@ -13,7 +13,7 @@ We know it's far more efficient to have a machine read this data, and make a jud
 
 ### Case for Genetic Algorithms
 
-![Extended Evolutionary Algorithms with Stagnation-Based Extinction Protocol](https://www.mdpi.com/applsci/applsci-11-03461/article_deploy/html/images/applsci-11-03461-g001-550.jpg)
+![Extended Evolutionary Algorithms with Stagnation-Based Extinction Protocol](img/ga-flow.jpg)
 
 Typical math based trading bots have caveats. It is remarkably faster, but it cannot *introspect*. It cannot innately improve and discern what it needs to improve without that logic being first in place.
 
