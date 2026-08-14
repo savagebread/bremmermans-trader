@@ -67,12 +67,11 @@ main.py              ← Entry point. Decides what to do (GA, forward-test, pape
     ├── test_top_dog()           ← Runs the best specimen from the last generation
     └── stock_data_handler()     ← WebSocket callback for live paper trading
 
-
 config.py              ← All the knobs and dials (thresholds, balance, symbols, etc.)
-trade.py               ← Scoring logic + trade execution + CSV recording
+trade.py               ← Scoring logic + trade execution + CSV recording + risk metrics
 calculations.py        ← Pure indicator math (RSI, MACD, BB, ATR, EMAs, volume)
 genetic_testing.py     ← GA: chromosomes, mutation, crossover, fitness, elitism
-paper_trade.py         ← Standalone paper trading module (less used than main.py's built-in)
+drawdown.py            ← Risk metrics: max drawdown, Calmar, Sortino, Sharpe, VaR, Ulcer Index
 ```
 
 ---
@@ -102,9 +101,11 @@ Then it maps to an action:
 | <= `sell` (-2.0 to -0.5) | SELL | Informational only |
 | in between | HOLD | Do nothing |
 
-**Auto exit:** If a trade hits your `stop_loss` (1% by default) or `take_profit` (2% by default), it closes automatically regardless of the signal.
+**Auto exit:** If a trade hits your `stop_loss` (10% by default) or `take_profit` (20% by default), it closes automatically regardless of the signal. Uses `stop_loss_mult` and `take_profit_mult` for ATR-adjusted exits.
 
 **Slippage:** Buys are priced at `price * 1.003` (0.3% slippage), sells at `price * 0.997`.
+
+**Dual equity curve:** The system tracks both **cash value** (cash only) and **portfolio value** (cash + unrealized P/L). Risk metrics are computed from both curves.
 
 ---
 
@@ -116,18 +117,19 @@ Then it maps to an action:
 2. Run each through a backtest → get a `fitness_score`
 3. Keep the **top 10%** unchanged (elitism)
 4. Breed the rest: pick two good parents → crossover their genes → mutate a bit → make 2 children
-5. Repeat for up to **250 generations**
+5. Repeat for up to **200 generations**
 
 ### Fitness Score Formula
 
 ```
-fitness = 100 × (0.60 × profit + 0.30 × profit_factor + 0.10 × win_rate)
+fitness = 100 × (0.55 × profit + 0.20 × profit_factor + 0.15 × win_rate + 0.10 × P/L per trade)
 ```
 
 Each component is squished to [-1, +1]:
-- **Profit:** `tanh(profit / 1000)` — rewards profit but with diminishing returns
+- **Profit:** `log(profit + 1) / log(3.0)` — log-scaled, rewards profit with diminishing returns
 - **Profit factor:** `log(profit_factor) / log(3.0)` — ratio of gross wins to gross losses
 - **Win rate:** `(win_rate - 50) / 50` — 50% win rate = neutral, 100% = +1, 0% = -1
+- **P/L per trade:** `pl_per_trade / 1000` — average profit or loss per trade
 
 ### Diversity Tracking
 
@@ -136,6 +138,23 @@ Each generation also tracks **population diversity** (how different specimens ar
 ### Fallback Behavior
 
 If fewer than 20 specimens beat the average fitness, it relaxes the threshold to `fitness_score > -10` so there are always enough parents to breed from.
+
+---
+
+## Risk Metrics (drawdown.py)
+
+After each backtest, `drawdown.py` computes comprehensive risk analysis from the equity curve:
+
+| Metric | What It Tells You |
+|--------|-------------------|
+| **Max Drawdown** (USD, %, duration) | Worst peak-to-trough decline and how long it lasted |
+| **Calmar Ratio** | Annualized return / max drawdown (risk-adjusted return) |
+| **Sortino Ratio** | Excess return / downside deviation (penalizes only bad volatility) |
+| **Sharpe Ratio** | Excess return / total volatility (classic risk-adjusted return) |
+| **VaR 95% / 99%** | Value at Risk — worst expected loss at 95%/99% confidence |
+| **Ulcer Index** | Measure of drawdown depth and duration combined |
+
+Supports both stocks (252 trading days, 6.5 hrs/day) and crypto (365 days, 24 hrs/day) for annualization.
 
 ---
 
@@ -148,26 +167,32 @@ All in `config.py`. Here are the ones you'll care about:
 stock_symbol = "XOM"              # Change this for different stocks
 crypto_symbol = "ETH/USD"         # Change this for different crypto
 
-# When to look
-start_year, start_month, start_day = 2025, 10, 1
-end_year, end_month, end_day = 2025, 12, 1
+# When to look (training data)
+start_year, start_month, start_day = 2025, 1, 1
+end_year, end_month, end_day = 2025, 8, 7
+
+# Forward test windows (separate dicts: forward_test_sample_3m, forward_test_sample_1m, etc.)
 
 # Money stuff
 balance = 2000                    # Starting backtest balance
 shares_purchase_qty = 100         # Shares per trade
 risk_per_trade_pct = 0.20         # Risk 20% of balance per trade
 slippage_pct = 0.003              # 0.3% slippage
-take_profit = 0.02                # 2% take profit
-stop_loss = 0.01                  # 1% stop loss
+take_profit = 0.20                # 20% take profit
+stop_loss = 0.10                  # 10% stop loss
+stop_loss_mult = 2.0              # ATR-based stop loss multiplier
+take_profit_mult = 3.0            # ATR-based take profit multiplier
+drawdown_risk = 1.0               # Drawdown risk parameter
 
 # GA settings
-max_generations = 250             # Max generations to evolve
+max_generations = 200             # Max generations to evolve
 max_population = 200              # Specimens per generation
 MAX_THREADS = 200                 # Parallel backtest workers
 max_active_trades = 10            # Max concurrent open trades
+max_elites = 0.10                 # Top 10% kept unchanged (elitism)
 
 # Timeframe
-timeframe = TimeFrame.Minute      # 1-minute bars
+timeframe = TimeFrame.Minute_15   # 15-minute bars
 ```
 
 ### Indicator Thresholds (What the GA Evolves)
@@ -189,30 +214,32 @@ The GA ranges are in `genetic_testing.py` → `GA_RANGES` dict. Each gene has a 
 alpaca/
 ├── main.py                    # Entry point
 ├── config.py                  # All settings
-├── trade.py                   # Scoring + execution + CSV output
+├── trade.py                   # Scoring + execution + CSV output + risk integration
 ├── calculations.py            # Indicator math
 ├── genetic_testing.py         # GA logic
-├── paper_trade.py             # Standalone paper trading
+├── drawdown.py                # Risk metrics (max drawdown, Calmar, Sharpe, etc.)
 │
 ├── populations/
 │   ├── genesis.json           # Initial random population
 │   ├── generations/           # Active evolution data
-│   │   └── 15m-GEVO/          # One dir per {timeframe}-{symbol}
+│   │   └── 15m-PLUG/          # Currently active: 65+ generations
 │   │       ├── generation-0.json
 │   │       ├── generation-1.json
 │   │       ├── ...
-│   │       ├── 15m-GEVO-specimen-trials-generation-0.csv
+│   │       ├── 15m-PLUG-specimen-trials-generation-0.csv
 │   │       ├── top_dog.json   # Best specimen from last gen
 │   │       └── gen_0_top_contender.json
-│   ├── generations-bak/       # Backed-up generations
-│   └── generations-pre-slippage/  # Old runs before slippage was added
+│   ├── generations-bak/       # Backed-up generations (17 symbol dirs)
+│   ├── generations-pre-drawdown-fix/  # Old runs before drawdown fix
+│   └── generations-pre-slippage/    # Old runs before slippage was added
 │
-├── img/                       # Fitness graph PNGs (one per symbol)
+├── img/                       # Fitness graph PNGs (22 files)
 ├── logs/                      # Backtest log files (currently empty)
+├── results-pre-drawdown-fix/  # Old-format forward test results
 └── trading_signals*.md        # Strategy docs
 ```
 
-**Generation directory naming:** `{timeframe}-{SYMBOL}` — e.g., `15m-GEVO`, `1m-PLUG`, `1m-XRP_USD`
+**Generation directory naming:** `{timeframe}-{SYMBOL}` — e.g., `15m-PLUG`, `15m-ETH_USD`, `1m-PLUG`
 
 ---
 
@@ -222,8 +249,9 @@ The `paper-trade` command connects to Alpaca's WebSocket for real-time bar data:
 
 - Aggregates trades into **15-minute bars** in real-time
 - Checks market hours (9:30 AM – 4:00 PM ET, Mon-Fri) for stocks
-- Uses a **hardcoded threshold dict** in `main.py` (lines 550-583) — not the evolved one
+- Uses a **hardcoded threshold dict** in `main.py` — not the evolved one
 - Submits actual paper orders via Alpaca API with market orders, take-profit, and stop-loss
+- Timer runs every 30s (`bar_time_check()`) to close bars on schedule
 
 ---
 
@@ -243,6 +271,8 @@ The `paper-trade` command connects to Alpaca's WebSocket for real-time bar data:
 
 7. **Genesis path** — was `population/genesis.json` (singular), now fixed to `populations/genesis.json` (plural).
 
+8. **API keys in `.env`** — loaded via `python-dotenv`, not hardcoded in `config.py`.
+
 ---
 
 ## Workflow Examples
@@ -256,7 +286,7 @@ python -c "import genetic_testing; genetic_testing.population_genesis(200)"
 # 2. Run GA evolution (will reuse genesis if it exists)
 python main.py genetic-test TSLA
 
-# 3. Wait... this runs up to 250 generations, each with 200 parallel backtests
+# 3. Wait... this runs up to 200 generations, each with 200 parallel backtests
 #    Check progress in populations/generations/15m-TSLA/
 
 # 4. When done, check the fitness graph
@@ -286,9 +316,3 @@ bash run_tickers_parallel.sh  # runs tickers in parallel
 ```
 
 ---
-
-## Strategy Docs
-
-For the original strategy design and proposed improvements, see:
-- `trading_signals.md` — Original strategy documentation
-- `trading_signals_revised.md` — Updated with bug fixes, weighted scoring, ADX, ATR-based sizing, and 5 concrete strategies (A–E)
