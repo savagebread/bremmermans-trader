@@ -136,18 +136,32 @@ def get_active_orders(client,symbol):
 def get_alpaca_account(trading_client):
     return trading_client.get_account()
 
+def get_sell_qty(symbol): # shitty implementation of first in first out, so we get the first in the list by symbol
+    paper = True
+    symbol = symbol.replace('/','')
+    trading_client = TradingClient(config.api_key, config.secret_key, paper=paper)
+    positions = trading_client.get_all_positions()
+    for position in positions:
+        print(position)
+        print(symbol, position.symbol)
+        if position.symbol == symbol:
+            sell_shares = position.qty
+            print(sell_shares)
+            return sell_shares
+        else: 
+            return None
+
 def paper_trade(symbol, trade_action, price, atr_val):
     max_shares = int(2000 / price)
     target_position_value = config.balance * config.risk_per_trade_pct
-    shares = min(max_shares, (target_position_value / price))
+    buy_shares_qty = min(max_shares, (target_position_value / price))
     effective_buy_price = price * (1 + config.slippage_pct)
-    total_cost = effective_buy_price * shares
+    total_cost = effective_buy_price * buy_shares_qty
 
     paper=True #enables paper trading
     trading_client = TradingClient(config.api_key, config.secret_key, paper=paper)
-
+    sell_qty = get_sell_qty(symbol)
     account_info = get_alpaca_account(trading_client)
-
     stop_loss = price - (atr_val * config.stop_loss_mult)
     take_profit = price + (atr_val * config.take_profit_mult)
     #print(f"Shares u could buy: {shares}")
@@ -155,26 +169,27 @@ def paper_trade(symbol, trade_action, price, atr_val):
     active_trade_total = get_active_orders(trading_client,symbol)
     if config.max_active_trades > active_trade_total:
         #purchase_price = effective_buy_price * config.shares_purchase_qty
-        if total_cost > account_info.cash:
+        if total_cost > float(account_info.cash):
             # Buy what we can afford
-            shares = (account_info.cash / effective_buy_price)
+            buy_shares_qty = (account_info.cash / effective_buy_price)
     side = ""
+    print(f"TRADE ACTION: {trade_action}")
     if trade_action == "SELL":
         side = OrderSide.SELL
     elif trade_action == "BUY":
         side = OrderSide.BUY
 
-
+    print(f"got a potential market order {side} - {sell_qty} - {buy_shares_qty}")
 
     if side is OrderSide.BUY and (float(account_info.cash) * config.drawdown_risk) > float(account_info.long_market_value): # if we don't exceed drawdown value during buys
         # Market order
         #preparing orders
         market_order_data = MarketOrderRequest(
             symbol=symbol,
-            qty=shares,
+            qty=buy_shares_qty,
             side=side,
             limit_price = price,
-            time_in_force=TimeInForce.DAY,
+            time_in_force=TimeInForce.GTC,
             take_profit=TakeProfitRequest(limit_price=take_profit),
             stop_loss=StopLossRequest(stop_price=stop_loss)
             )
@@ -184,18 +199,22 @@ def paper_trade(symbol, trade_action, price, atr_val):
                     )
         print("Market order made")
         print(market_order)
-    elif side is OrderSide.SELL:
+    elif side is OrderSide.SELL and sell_qty is not None:
+        print("This is a sell order")
         market_order_data = MarketOrderRequest(
             symbol=symbol,
-            qty=shares,
+            qty=sell_qty,
             side=side,
             limit_price = price,
-            time_in_force=TimeInForce.DAY
+            time_in_force=TimeInForce.GTC
             )
-        market_order = trading_client.submit_order(
-                        order_data=market_order_data
-                    )
-        print(market_order)
+        try:
+            market_order = trading_client.submit_order(
+                            order_data=market_order_data
+                        )
+            print(market_order)
+        except Exception as e:
+            print(e)
 
 def c(text, color, bg=None):
     """Wrap text in ANSI color codes."""
@@ -1065,7 +1084,7 @@ def execute_trades(df,symbol,state,evaluation_type):
         #print(state_ledger_np)
         #print(row.id)
         ts = row.Index
-
+        print(f"ROW: {row}")
         date = ts.date()
         action = row.action
         open = row.open
@@ -1073,7 +1092,7 @@ def execute_trades(df,symbol,state,evaluation_type):
         high = row.high
         atr_val = row.atr
         sim_tied_capital = state.capital_in_active # keep that drawdown risk low
-        #print(date, row.action, open)
+        print(date, row.action, open)
         # SL/TP check — iterate active trades in-place, zero allocations
         if evaluation_type == "backtest":
             for tid in list(state.txid):
@@ -1099,37 +1118,35 @@ def execute_trades(df,symbol,state,evaluation_type):
                 if trade_id is not None:
                     #log_lines.append(f"BUY DETECTED FOR {state.txid}, {state.balance}")
                     state.txid.append(trade_id)
-            elif evaluation_type == "paper_trade":
+            elif evaluation_type == "paper-trade":
                 print(f"Buy Signal {open}")
                 trade.paper_trade(symbol,"BUY",close, atr_val)
             #in_position = True
-        elif action in config.sell_triggers and len(state.txid) > 0: # SELL or STRONG SELL
-            if evaluation_type == "backtest":
+        elif action in config.sell_triggers: # SELL or STRONG SELL
+            if evaluation_type == "backtest" and len(state.txid) > 0:
                 state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran, trade_id = trade.backtest_trade(symbol, open, action, "TRADE SIGNAL", date, state.txid[0], state, atr_val)
-            elif evaluation_type == "paper_trade":
+                state.txid.pop(0)  # ← remove the closed trade from the FIFO queue
+                # Compute unrealized P/L of all active trades at current bar's close price
+                unrealized_pnl = sum(
+                    (close - t["purchase price"]) * t["share qty"]
+                    for t in state.trade_ledger.values()
+                    if t.get("status") == "active trade"
+                )
+                portfolio_value = state.balance + unrealized_pnl
+                state.equity_curve.append((ts, state.balance, portfolio_value))
+            elif evaluation_type == "paper-trade":
                 print(f"Sell Signal {open}")
                 trade.paper_trade(symbol,"SELL",close, atr_val)
-            state.txid.pop(0)  # ← remove the closed trade from the FIFO queue
-
-            #log_lines.append(f"SELL DETECTED FOR {state.txid}, {state.balance}")
-            #in_position = False
-
-        # Compute unrealized P/L of all active trades at current bar's close price
-        unrealized_pnl = sum(
-            (close - t["purchase price"]) * t["share qty"]
-            for t in state.trade_ledger.values()
-            if t.get("status") == "active trade"
-        )
-        portfolio_value = state.balance + unrealized_pnl
-        state.equity_curve.append((ts, state.balance, portfolio_value))
 
 def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
-    #print("Beginning Trade evaluation")
+    print("Beginning Trade evaluation")
     #print(f"Thresholds: {thresholds}")
     # Convert BarSet → DataFrame if needed
+    
     if not isinstance(bars, pd.DataFrame):
         bars = bars.df
 
+    print(f'BARS IN COMPUTE SIGNALS: {bars}')
 
     if thresholds == "":
         thresholds = config.indicator_thresholds
@@ -1411,9 +1428,10 @@ def stock_evaluation(thresholds,genetic_test_file,symbol,evaluation_type,bars, t
     # convert to dataframe
     trade.trade_evaluation(request_params, bars, symbol, thresholds, genetic_test_file,state,evaluation_type, "stock")
 
-def crypto_evaluation(thresholds,genetic_test_file,symbol,evaluation_type,bars, timeframe, evaluation_range, period_name="Unknown Period"):
+def crypto_evaluation(thresholds,genetic_test_file,symbol,execution_mode,bars, timeframe, evaluation_range, period_name="Unknown Period"):
     #### SYMBOL ####
     dailyValues = {"time":[],}
+    print(f"TRADE TYPE: {execution_mode}")
     start_year, start_month, start_day = config.start_year, config.start_month, config.start_day
     end_year, end_month, end_day = config.end_year, config.end_month, config.end_day
     if evaluation_range is not None:
@@ -1431,22 +1449,25 @@ def crypto_evaluation(thresholds,genetic_test_file,symbol,evaluation_type,bars, 
         bars = crypto_client.get_crypto_bars(request_params)
 
     # convert to dataframe
-    trade.trade_evaluation(request_params,bars,symbol,thresholds, genetic_test_file,state,evaluation_type, "crypto")
+    print(f'BARS: {bars}')
+    print(execution_mode)
+    trade.trade_evaluation(request_params,bars,symbol,thresholds, genetic_test_file,state,execution_mode, "crypto")
 
-# evaluation type such as backtest and paper_trade
-def trade_evaluation(request_params, bars, symbol, thresholds, genetic_test_file, state, evaluation_type, trade_for):
-    #print("yo - trade eval")
-    df = compute_signals(request_params,bars,symbol,thresholds, evaluation_type)
-    if evaluation_type == "paper_trade":
-        #print("we paper trading gang")
-        #print(df.tail(1))
-        execute_trades(df.tail(1),symbol,state,"paper_trade")
-    elif evaluation_type == "backtest" or evaluation_type == "forward-test":
+# evaluation type such as backtest and paper-trade
+def trade_evaluation(request_params, bars, symbol, thresholds, genetic_test_file, state, execution_mode, trade_for):
+    print("yo - trade eval")
+    print(execution_mode,trade_for)
+    df = compute_signals(request_params,bars,symbol,thresholds, execution_mode)
+    if execution_mode == "paper-trade":
+        print("we paper trading gang")
+        print(df.tail(1))
+        execute_trades(df.tail(1),symbol,state,"paper-trade")
+    elif execution_mode == "backtest" or execution_mode == "forward-test":
         #print("we backtesting gang")
         execute_trades(df,symbol,state,"backtest")
 
         # Compute drawdown metrics from equity curve
-        if state.equity_curve and evaluation_type in ("backtest", "forward-test"):
+        if state.equity_curve and execution_mode in ("backtest", "forward-test"):
             timestamps = [p[0] for p in state.equity_curve]
             cash_values = [p[1] for p in state.equity_curve]
             portfolio_values = [p[2] for p in state.equity_curve]
@@ -1464,15 +1485,15 @@ def trade_evaluation(request_params, bars, symbol, thresholds, genetic_test_file
             }
     #elif evaluation_type == "forward-test":
     else:
-        print(f"Evaluation type not found: {evaluation_type}")
+        print(f"Evaluation type not found: {execution_mode}")
     if len(state.trade_ledger) > 0:
-        if evaluation_type == "backtest" or evaluation_type == "forward-test":
+        if execution_mode == "backtest" or execution_mode == "forward-test":
             wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount = trade.get_trade_data(state.trade_ledger, state.balance, state.profit, state.buys_ran, state.sells_ran)
             #trade.record_trial_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state)
             if genetic_test_file != "":
                 trade.record_specimen_run(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, thresholds, state, genetic_test_file)
             else:
-                trade.print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, state, evaluation_type, thresholds)
-                #elif evaluation_type == "paper_trade":
+                trade.print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, total_win_amount, total_loss_amount, state, execution_mode, thresholds)
+                #elif evaluation_type == "paper-trade":
             #print()
             #trade here

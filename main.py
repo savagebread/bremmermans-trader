@@ -10,6 +10,7 @@ import trade
 import asyncio
 import config
 import threading
+import crypto_query
 import logging
 import genetic_testing
 import os
@@ -49,13 +50,13 @@ def is_market_open():
 def parse_args():
     """Parse CLI arguments: python main.py [SYMBOL]"""
     symbol = sys.argv[2] if len(sys.argv) > 2 else config.stock_symbol
-    action = sys.argv[1] if len(sys.argv) > 1 else "forward-test" #genetic_backtest #backtest #forward_test
+    execution_mode = sys.argv[1] if len(sys.argv) > 1 else "forward-test" #genetic_backtest #backtest #forward_test
     # Auto-detect: crypto symbols use "/" format (e.g., ETH/USD)
     if "/" in symbol:
-        trade_type = "crypto"
+        trade_for = "crypto"
     else:
-        trade_type = "stocks"
-    return symbol, trade_type, action
+        trade_for = "stocks"
+    return symbol, trade_for, execution_mode
 
 # Backtest logger → backtest.log (date range + symbol based)
 def get_backtest_logger(symbol):
@@ -443,9 +444,9 @@ async def stock_data_handler(data):
     global last_bar_timestamp, last_bar_wall_clock, last_bar_interval, high,low,close,volume,trade_count,vwap, barset, open_price, new_interval
     # ── skip data outside market hours (stocks only) ───────────────
 
-    symbol, trade_type, action = parse_args()
+    symbol, trade_for, execution_mode = parse_args()
     # … rest of handler unchanged …
-    symbol, trade_type, action = parse_args()
+    symbol, trade_for, execution_mode = parse_args()
     minute = datetime.now(config._UTC).minute
     print(f'Glorious Response: {data}')
     print(data.timestamp)
@@ -456,9 +457,9 @@ async def stock_data_handler(data):
     if new_interval:
     #    print("New interval detected")
     #    if trade_type == "stocks" and is_market_open():
-    #        trade.stock_evaluation(thresholds,"",symbol,"paper_trade", barset)
+    #        trade.stock_evaluation(thresholds,"",symbol,"paper-trade", barset)
     #    elif trade_type == "crypto":
-    #        trade.crypto_evaluation(thresholds,"",symbol,"paper_trade",barset)
+    #        trade.crypto_evaluation(thresholds,"",symbol,"paper-trade",barset)
     #    # ... record bar, reset accumulators, set last_bar_wall_clock ...
         last_bar_wall_clock = datetime.now(config._UTC)
         current_interval = data.timestamp.minute // 15
@@ -498,12 +499,40 @@ async def stock_data_handler(data):
         #global thresholds
         #print(f'New Interval: {new_interval}')
 
+async def crypto_bar_check():
+    symbol, trade_for, execution_mode = parse_args()
+    print(f"TRADE TYPE: {execution_mode}")
+    global last_bar_timestamp, last_bar_wall_clock, last_bar_interval, vwap, barset,new_interval
+    while True:
+        #print("cuh")
+        await asyncio.sleep(30)
+        elapsed = (datetime.now(config._UTC) - last_bar_wall_clock).total_seconds()
+        if elapsed >= 900 or datetime.now().minute in [0,15,30,45] and not elapsed < 60:
+            print()
+            timestamp, o, h, l, c, v, trade_count, vwap = crypto_query.get_crypto_klines_market_data(symbol,config.timeframe_file_name,1)
+            #print(barset)
+            print(symbol,timestamp,o,h,l,c,v)
+            idx = pd.MultiIndex.from_tuples([(symbol, timestamp)], names=['symbol', 'timestamp'])
+            new_bar = pd.DataFrame({
+                "open": o, "high": h, "low": l, "close": c,
+                "volume": v, "trade_count": trade_count, "vwap": vwap
+            }, index=idx)
+
+            #bars.append(new_bar)
+            barset = pd.concat([barset,new_bar], ignore_index=False)
+            last_bar_wall_clock = datetime.now(config._UTC)
+            last_bar_timestamp = last_bar_wall_clock
+            print(new_bar)
+            print(barset)
+            print("Running crypto trade evaluation")
+            trade.crypto_evaluation(thresholds,"",symbol,execution_mode, barset, config.timeframe, None)
+    #print()
 
 async def bar_time_check():
     global last_bar_timestamp, last_bar_wall_clock, last_bar_interval, high,low,close,volume,trade_count, vwap, barset, open_price, new_interval
     # Module-level
     print("Checking bar")
-    symbol, trade_type, action = parse_args()
+    symbol, trade_for, execution_mode = parse_args()
     #bar_lock = asyncio.Lock()
     """Every 30s, check if a bar has been open 15+ minutes and close it."""
     while True:
@@ -537,10 +566,10 @@ async def bar_time_check():
                 barset = pd.concat([barset, new_row])
 
                 # Analyze Trade efficacy
-                if trade_type == "stocks" and is_market_open():
-                    trade.stock_evaluation(thresholds,"",symbol,"paper_trade", barset, config.timeframe, None)
-                elif trade_type == "crypto":
-                    trade.crypto_evaluation(thresholds,"",symbol,"paper_trade",barset, config.timeframe, None)
+                if trade_for == "stocks" and is_market_open():
+                    trade.stock_evaluation(thresholds,"",symbol,trade_for, barset, config.timeframe, None)
+                elif trade_for == "crypto":
+                    trade.crypto_evaluation(thresholds,"",symbol,trade_for,barset, config.timeframe, None)
 
                 # Reset for the next bar
                 open_price = float(new_row['close'].values[-1])
@@ -562,22 +591,22 @@ async def bar_time_check():
 def main():
     trials = []
 
-    symbol, trade_type, action = parse_args()
+    symbol, trade_for, execution_mode= parse_args()
     config.stock_symbol = symbol
     # loop over generational population test
     safe_symbol = get_safe_symbol(symbol)
     beginning_generation = get_generation_length(safe_symbol)
 
-    if action == "genetic-test":
+    if execution_mode == "genetic-test":
         if not os.path.exists('populations/genesis.json'):
             genetic_testing.population_genesis(config.max_population)
 
-        print(trade_type)
+        #print(trade_for)
         request_params,bars = "",""
-        if trade_type == "crypto":
+        if trade_for == "crypto":
             #print("getting crypto")
             request_params, bars = get_crypto_bars_once(symbol,[config.start_year, config.start_month, config.start_day],[config.end_year, config.end_month, config.end_day])
-        elif trade_type == "stocks":
+        elif trade_for == "stocks":
             #print("getting stocks")
             request_params, bars = get_stock_bars_once(symbol,[config.start_year, config.start_month, config.start_day],[config.end_year, config.end_month, config.end_day])
         else:
@@ -593,19 +622,20 @@ def main():
             #print(f'Starting Generation: {generation}')
             #print(f"Symbol: {symbol}")
             #print(symbol,generation,config.max_population,request_params,bars)
-            fitness_average, top_performers, average_profit, diversity = population_test(symbol, generation, config.max_population, request_params, bars,trade_type)
+            fitness_average, top_performers, average_profit, diversity = population_test(symbol, generation, config.max_population, request_params, bars,trade_for)
             trials.append({"fitness_average":fitness_average, "top_performers":top_performers, "profit_average": average_profit, "diversity":diversity})
         genetic_testing.graph_fitness_performance_by_generation(safe_symbol, trials)
         get_top_dog(symbol)
 
-    elif action == "forward-test":
+    elif execution_mode == "forward-test":
         if not os.path.isfile(f'populations/generations/{config.timeframe_file_name}-{safe_symbol}/top_dog.json'):
             get_top_dog(symbol)
-        test_top_dog(symbol,trade_type,action)
+        test_top_dog(symbol,trade_for,execution_mode)
 
-    elif action == "paper-trade":
-        print("paypuh trade")
-        print(trade_type)
+
+    elif execution_mode == "paper-trade":
+        #print("paypuh trade")
+        #print(trade_for)
         wss_client = ""
         global barset
         bars = ""
@@ -615,7 +645,7 @@ def main():
         global last_bar_timestamp, last_bar_wall_clock, last_bar_interval, high,low,close,volume,trade_count,vwap, open_price, new_interval
 
         paper=True #enables paper trading
-        if trade_type == "stocks":
+        if trade_for == "stocks":
             wss_client = StockDataStream(config.api_key, config.secret_key)
             request_params = StockBarsRequest(
                                     symbol_or_symbols=symbol,
@@ -627,7 +657,7 @@ def main():
             barset = bars.df
             #trading_client = TradingClient(config.api_key, config.secret_key, paper=paper)
             wss_client = StockDataStream(config.api_key, config.secret_key)
-        elif trade_type == "crypto":
+        elif trade_for == "crypto":
             request_params = CryptoBarsRequest(
                                     symbol_or_symbols=symbol,
                                     timeframe=config.timeframe,
@@ -640,7 +670,8 @@ def main():
 
 
         last_bar = barset.tail(1)
-        print(f"LAST BAR: {last_bar}")
+        #print(f"LAST BAR: {last_bar}")
+        #print(barset)
         high = last_bar['close'].values[0]
         low = last_bar['close'].values[0]
         close = last_bar['close'].values[0]
@@ -648,11 +679,11 @@ def main():
         open_price = last_bar['close'].values[0]
         #trade_count = last_bar['trade_count'].values[0]
         vwap = last_bar['vwap'].values[0]
-        print(high,low,close,volume,open_price,trade_count)
+        #print(high,low,close,volume,open_price,trade_count)
         trading_client = TradingClient(config.api_key, config.secret_key, paper=paper)
         new_interval = True
-        wss_client.subscribe_bars(stock_data_handler, symbol)
-        print(trade.get_active_orders(trading_client,symbol))
+        #wss_client.subscribe_bars(stock_data_handler, symbol)
+        #print(trade.get_active_orders(trading_client,symbol))
         global thresholds
         if thresholds == {}:
             if config.champion == "" or config.champion == {}:
@@ -660,24 +691,32 @@ def main():
                 return
         thresholds = get_top_dog_dna(safe_symbol)
 
-
-        #trade.trade_evaluation(request_params,bars,symbol,thresholds, "",config.new_config(),"paper_trade")
+        # we can just push the data every x mins with crypto data api as a new bar, so in the case of crypto, 
+        # we'll query that way, every 15 mins for example
+        
+        #trade.trade_evaluation(request_params,bars,symbol,thresholds, "",config.new_config(),"paper-trade")
         # Before wss_client.run():
         #async def _run():
         #    # Check every 30 seconds
         #    asyncio.get_event_loop().call_scheduled(30, lambda: #check_and_close_bar(symbol, trade_type))
         #    wss_client.run()
 
-        #asyncio.run(_run())
-        def _run_timer():
-            print("Running timer")
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            loop.run_until_complete(bar_time_check())
+  
+        
+        # fuck alpaca trading shi its bad I have to find another broker. 
+        # Until then it seems like Crypto Data API will do
+        if trade_for == "crypto":
+        #crypto_bar_check
+            def _run_timer():
+                print("Running timer")
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                loop.run_until_complete(crypto_bar_check())
 
-        threading.Thread(target=_run_timer, daemon=True).start()
-        print(f"we also running wss client, {wss_client}")
-        wss_client.run()
+                
+        asyncio.run(_run_timer())
+        #print(f"we also running wss client, {wss_client}")
+        #wss_client.run()
         #wss_client.subscribe_daily_bars(stock_data_handler,"XRP/USD")
 
 
