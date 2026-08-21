@@ -158,7 +158,7 @@ def alpaca_trade(symbol, trade_action, price, atr_val):
     paper=config.paper_trade #enables paper trading
     trading_client = TradingClient(config.api_key, config.secret_key, paper=paper)
     account_info = get_alpaca_account(trading_client)
-    max_shares = float(account_info.non_marginable_buying_power / price)
+    max_shares = float(float(account_info.non_marginable_buying_power) / price)
     target_position_value = config.balance * config.risk_per_trade_pct
     buy_shares_qty = min(max_shares, (target_position_value / price))
     effective_buy_price = price * (1 + config.slippage_pct)
@@ -192,7 +192,7 @@ def alpaca_trade(symbol, trade_action, price, atr_val):
             qty=buy_shares_qty,
             side=side,
             limit_price = price,
-            time_in_force=TimeInForce.GTC,
+            time_in_force=TimeInForce.IOC, # fill immediately or cancel
             take_profit=TakeProfitRequest(limit_price=take_profit),
             stop_loss=StopLossRequest(stop_price=stop_loss)
             )
@@ -209,7 +209,7 @@ def alpaca_trade(symbol, trade_action, price, atr_val):
             qty=sell_qty,
             side=side,
             limit_price = price,
-            time_in_force=TimeInForce.GTC
+            time_in_force=TimeInForce.IOC # fill immediately or cancel
             )
         try:
             market_order = trading_client.submit_order(
