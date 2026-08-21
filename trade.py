@@ -151,17 +151,20 @@ def get_sell_qty(symbol): # shitty implementation of first in first out, so we g
         else: 
             return None
 
-def paper_trade(symbol, trade_action, price, atr_val):
-    max_shares = int(2000 / price)
+def get_alpaca_balance():
+    print()
+
+def alpaca_trade(symbol, trade_action, price, atr_val):
+    paper=config.paper_trade #enables paper trading
+    trading_client = TradingClient(config.api_key, config.secret_key, paper=paper)
+    account_info = get_alpaca_account(trading_client)
+    max_shares = float(account_info.non_marginable_buying_power / price)
     target_position_value = config.balance * config.risk_per_trade_pct
     buy_shares_qty = min(max_shares, (target_position_value / price))
     effective_buy_price = price * (1 + config.slippage_pct)
     total_cost = effective_buy_price * buy_shares_qty
 
-    paper=True #enables paper trading
-    trading_client = TradingClient(config.api_key, config.secret_key, paper=paper)
     sell_qty = get_sell_qty(symbol)
-    account_info = get_alpaca_account(trading_client)
     stop_loss = price - (atr_val * config.stop_loss_mult)
     take_profit = price + (atr_val * config.take_profit_mult)
     #print(f"Shares u could buy: {shares}")
@@ -1120,7 +1123,7 @@ def execute_trades(df,symbol,state,evaluation_type):
                     state.txid.append(trade_id)
             elif evaluation_type == "paper-trade":
                 print(f"Buy Signal {open}")
-                trade.paper_trade(symbol,"BUY",close, atr_val)
+                trade.alpaca_trade(symbol,"BUY",close, atr_val)
             #in_position = True
         elif action in config.sell_triggers: # SELL or STRONG SELL
             if evaluation_type == "backtest" and len(state.txid) > 0:
@@ -1136,7 +1139,7 @@ def execute_trades(df,symbol,state,evaluation_type):
                 state.equity_curve.append((ts, state.balance, portfolio_value))
             elif evaluation_type == "paper-trade":
                 print(f"Sell Signal {open}")
-                trade.paper_trade(symbol,"SELL",close, atr_val)
+                trade.alpaca_trade(symbol,"SELL",close, atr_val)
 
 def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
     print("Beginning Trade evaluation")

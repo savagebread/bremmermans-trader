@@ -14,6 +14,7 @@ secret_key = os.getenv("SECRET_KEY")
 # Crypto Data API Key
 crypto_data_api_key = os.getenv("CRYPTO_DATA_API_KEY")
 crypto_data_api_key_2 = os.getenv("CRYPTO_DATA_API_KEY_2")
+crypto_data_api_key_3 = os.getenv("CRYPTO_DATA_API_KEY_3")
 
 
 # ── US equity market hours (NYSE / NASDAQ) ──────────────────────────
@@ -139,6 +140,7 @@ max_elites = 0.10 # percentage of elites to keep 0.1 is 10%
 mutation_range = 6 # picks a number between 1 and this, mutates on 6 (why not)
 # Risk-free rate for Sharpe/Sortino/Calmar ratios (annualized)
 risk_free_rate = 0.0
+paper_trade = True
 
 # Timeframes
 month = TimeFrame.Month
