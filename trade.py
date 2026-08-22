@@ -16,7 +16,7 @@ from alpaca.trading.requests import GetOrdersRequest, MarketOrderRequest, TakePr
 from datetime import datetime, timedelta
 import pandas as pd
 import trade
-from alpaca.trading.enums import OrderSide, QueryOrderStatus, TimeInForce
+from alpaca.trading.enums import OrderSide, QueryOrderStatus, TimeInForce, OrderClass
 from alpaca.data import CryptoHistoricalDataClient, StockBarsRequest, CryptoBarsRequest, StockHistoricalDataClient, OptionHistoricalDataClient
 
 crypto_client = CryptoHistoricalDataClient()
@@ -141,20 +141,22 @@ def get_sell_qty(symbol): # shitty implementation of first in first out, so we g
     symbol = symbol.replace('/','')
     trading_client = TradingClient(config.api_key, config.secret_key, paper=paper)
     positions = trading_client.get_all_positions()
+    #print(positions)
+    #print(symbol)
+    #print(positions[1])
     for position in positions:
-        print(position)
-        print(symbol, position.symbol)
+        #print(f"Symbol: {position.symbol}")
+        #print(symbol, position.symbol)
         if position.symbol == symbol:
             sell_shares = position.qty
-            print(sell_shares)
-            return sell_shares
-        else: 
-            return None
+            #print("Sell shares: {sell_shares}")
+            return sell_shares 
+    return None
 
 def get_alpaca_balance():
     print()
 
-def alpaca_trade(symbol, trade_action, price, atr_val):
+def alpaca_trade(symbol, trade_action, price, atr_val, trade_for):
     paper=config.paper_trade #enables paper trading
     trading_client = TradingClient(config.api_key, config.secret_key, paper=paper)
     account_info = get_alpaca_account(trading_client)
@@ -165,9 +167,11 @@ def alpaca_trade(symbol, trade_action, price, atr_val):
     total_cost = effective_buy_price * buy_shares_qty
 
     sell_qty = get_sell_qty(symbol)
-    stop_loss = price - (atr_val * config.stop_loss_mult)
-    take_profit = price + (atr_val * config.take_profit_mult)
+    stop_loss = price - (atr_val * config.stop_loss_mult) - 0.01
+    take_profit = price + (atr_val * config.take_profit_mult) + 0.01
     #print(f"Shares u could buy: {shares}")
+
+    print(stop_loss,take_profit,price,atr_val,config.stop_loss_mult,config.take_profit_mult)
 
     active_trade_total = get_active_orders(trading_client,symbol)
     if config.max_active_trades > active_trade_total:
@@ -184,19 +188,27 @@ def alpaca_trade(symbol, trade_action, price, atr_val):
 
     print(f"got a potential market order {side} - {sell_qty} - {buy_shares_qty}")
 
+
+
+
     if side is OrderSide.BUY and (float(account_info.cash) * config.drawdown_risk) > float(account_info.long_market_value): # if we don't exceed drawdown value during buys
         # Market order
         #preparing orders
+
         market_order_data = MarketOrderRequest(
             symbol=symbol,
             qty=buy_shares_qty,
             side=side,
-            limit_price = price,
-            time_in_force=TimeInForce.IOC, # fill immediately or cancel
-            take_profit=TakeProfitRequest(limit_price=take_profit),
-            stop_loss=StopLossRequest(stop_price=stop_loss)
+            #limit_price = price,
+            time_in_force=TimeInForce.GTC, # fill immediately or cancel
             )
-
+        
+        if trade_for == "stocks":
+            market_order_data.order_class = OrderClass.BRACKET
+            market_order_data.take_profit=TakeProfitRequest(limit_price=take_profit),
+            market_order_data.stop_loss=StopLossRequest(stop_price=stop_loss)
+        
+        
         market_order = trading_client.submit_order(
                         order_data=market_order_data
                     )
@@ -209,7 +221,7 @@ def alpaca_trade(symbol, trade_action, price, atr_val):
             qty=sell_qty,
             side=side,
             limit_price = price,
-            time_in_force=TimeInForce.IOC # fill immediately or cancel
+            time_in_force=TimeInForce.GTC # fill immediately or cancel
             )
         try:
             market_order = trading_client.submit_order(
@@ -1077,7 +1089,7 @@ def print_trade_summary(wins, losses, active, win_count, loss_count, win_rate, t
 
 
 
-def execute_trades(df,symbol,state,evaluation_type):
+def execute_trades(df,symbol,state,evaluation_type, trade_for):
 
     for row in df.itertuples():
         #print(state.trade_ledger)
@@ -1123,7 +1135,7 @@ def execute_trades(df,symbol,state,evaluation_type):
                     state.txid.append(trade_id)
             elif evaluation_type == "paper-trade":
                 print(f"Buy Signal {open}")
-                trade.alpaca_trade(symbol,"BUY",close, atr_val)
+                trade.alpaca_trade(symbol,"BUY",close, atr_val, trade_for)
             #in_position = True
         elif action in config.sell_triggers: # SELL or STRONG SELL
             if evaluation_type == "backtest" and len(state.txid) > 0:
@@ -1139,7 +1151,7 @@ def execute_trades(df,symbol,state,evaluation_type):
                 state.equity_curve.append((ts, state.balance, portfolio_value))
             elif evaluation_type == "paper-trade":
                 print(f"Sell Signal {open}")
-                trade.alpaca_trade(symbol,"SELL",close, atr_val)
+                trade.alpaca_trade(symbol,"SELL",close, atr_val,trade_for)
 
 def compute_signals(request_params,bars,symbol,thresholds, evaluation_type):
     print("Beginning Trade evaluation")
@@ -1464,10 +1476,10 @@ def trade_evaluation(request_params, bars, symbol, thresholds, genetic_test_file
     if execution_mode == "paper-trade":
         print("we paper trading gang")
         print(df.tail(1))
-        execute_trades(df.tail(1),symbol,state,"paper-trade")
+        execute_trades(df.tail(1),symbol,state,"paper-trade",trade_for)
     elif execution_mode == "backtest" or execution_mode == "forward-test":
         #print("we backtesting gang")
-        execute_trades(df,symbol,state,"backtest")
+        execute_trades(df,symbol,state,"backtest",trade_for)
 
         # Compute drawdown metrics from equity curve
         if state.equity_curve and execution_mode in ("backtest", "forward-test"):

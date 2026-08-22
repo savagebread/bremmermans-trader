@@ -3,6 +3,21 @@ import logging
 import os
 import time
 import threading
+import os
+import requests
+import threading
+import time
+import trade
+from alpaca.trading.client import TradingClient
+import config
+import schwab
+import dotenv
+import os
+#from schwab_headless import client_from_headless_login
+import requests
+import threading
+import time
+
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
@@ -25,11 +40,11 @@ def client_from_headless_login(
     """
     from schwab.auth import easy_client, client_from_token_file, client_from_received_url, get_auth_context
 
-    api_key = api_key or os.getenv("SCHWAB_API_KEY")
-    app_secret = app_secret or os.getenv("SCHWAB_APP_SECRET")
+    api_key = api_key or os.getenv("SCHWAB_CLIENT_ID")
+    app_secret = app_secret or os.getenv("SCHWAB_SECRET_KEY")
     username = username or os.getenv("SCHWAB_USER")
     password = password or os.getenv("SCHWAB_PASS")
-
+    print(api_key,app_secret,username,password)
     if not all([api_key, app_secret, username, password]):
         raise ValueError("Need api_key, app_secret, username, password (args or env vars)")
 
@@ -122,3 +137,16 @@ def client_from_headless_login(
         token_path=token_path,
         max_token_age=None,
     )
+
+thread = threading.Thread(target=client_from_headless_login, kwargs={
+    "api_key": os.getenv("SCHWAB_CLIENT_ID"),
+    "app_secret": os.getenv("SCHWAB_SECRET_KEY"),
+    "callback_url": "https://0.0.0.0:8182/",
+    "token_path": "/tmp/token.json",
+    "username": os.getenv("SCHWAB_USER"),
+    "password": os.getenv("SCHWAB_PASS"),
+    "headless": True,
+})
+thread.start()
+time.sleep(15)
+requests.get("https://127.0.0.1:8182/", verify=False)
